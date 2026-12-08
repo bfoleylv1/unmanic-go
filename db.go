@@ -580,10 +580,11 @@ func listActivity(kind string, limit int) ([]*Activity, error) {
 
 // ---------- aggregate stats ----------
 
-func storageStats() (savedBytes int64, encodeSeconds float64, done24h int) {
-	row := db.QueryRow(`SELECT COALESCE(SUM(source_bytes - output_bytes),0), COALESCE(SUM(duration_sec),0)
+func storageStatsFull() (savedBytes, totalSource, totalOutput int64, done24h int) {
+	row := db.QueryRow(`SELECT COALESCE(SUM(source_bytes),0), COALESCE(SUM(output_bytes),0)
 		FROM transcode_jobs WHERE status='done'`)
-	row.Scan(&savedBytes, &encodeSeconds)
+	row.Scan(&totalSource, &totalOutput)
+	savedBytes = totalSource - totalOutput
 	row = db.QueryRow(`SELECT COUNT(*) FROM transcode_jobs WHERE status='done' AND finished_at >= ?`, time.Now().Add(-24*time.Hour))
 	row.Scan(&done24h)
 	return
