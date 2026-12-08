@@ -27,6 +27,10 @@ type Config struct {
 	Workers      int      `json:"workers"`
 	RamDiskPath  string   `json:"ramdisk_path"`
 	VolumeBoost  float64  `json:"volume_boost"`
+	VideoCRF     int      `json:"video_crf"`
+	VideoPreset  string   `json:"video_preset"`
+	VideoHeight  int      `json:"video_height"`
+	AudioBitrate string   `json:"audio_bitrate"`
 	SonarrURL    string   `json:"sonarr_url"`
 	SonarrAPIKey string   `json:"sonarr_api_key"`
 	RadarrURL    string   `json:"radarr_url"`
@@ -36,10 +40,14 @@ type Config struct {
 }
 
 var config = Config{
-	Directories: []string{},
-	Workers:     2,
-	RamDiskPath: "/dev/shm/unmanic-go-ramdisk",
-	VolumeBoost: 1.5,
+	Directories:  []string{},
+	Workers:      2,
+	RamDiskPath:  "/dev/shm/unmanic-go-ramdisk",
+	VolumeBoost:  1.5,
+	VideoCRF:     23,
+	VideoPreset:  "fast",
+	VideoHeight:  720,
+	AudioBitrate: "192k",
 	SonarrURL:    "http://localhost:8989",
 	SonarrAPIKey: "",
 	RadarrURL:    "http://localhost:7878",
@@ -102,6 +110,7 @@ func main() {
 	http.HandleFunc("/api/stop", cors(corsMethod(corsAuth(handleStop))))
 	http.HandleFunc("/api/status", cors(corsMethod(corsAuth(handleStatus))))
 	http.HandleFunc("/api/logs", cors(corsMethod(corsAuth(handleLogs))))
+	http.HandleFunc("/api/reset-errors", cors(corsMethod(corsAuth(handleResetErrors))))
 	http.HandleFunc("/", serveWeb)
 
 	log.Println("Starting unmanic-go on 0.0.0.0:8080")
@@ -237,15 +246,19 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 func handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"workers":      config.Workers,
-			"ramdisk":      config.RamDiskPath,
-			"volume_boost": config.VolumeBoost,
-			"sonarr_url":   config.SonarrURL,
-			"sonarr_key":   config.SonarrAPIKey,
-			"radarr_url":   config.RadarrURL,
-			"radarr_key":   config.RadarrAPIKey,
-			"jellyfin_url": config.JellyfinURL,
-			"jellyfin_key": config.JellyfinAPIKey,
+			"workers":       config.Workers,
+			"ramdisk":       config.RamDiskPath,
+			"volume_boost":  config.VolumeBoost,
+			"video_crf":     config.VideoCRF,
+			"video_preset":  config.VideoPreset,
+			"video_height":  config.VideoHeight,
+			"audio_bitrate": config.AudioBitrate,
+			"sonarr_url":    config.SonarrURL,
+			"sonarr_key":    config.SonarrAPIKey,
+			"radarr_url":    config.RadarrURL,
+			"radarr_key":    config.RadarrAPIKey,
+			"jellyfin_url":  config.JellyfinURL,
+			"jellyfin_key":  config.JellyfinAPIKey,
 		})
 		return
 	}
@@ -260,6 +273,18 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := body["volume_boost"].(float64); ok {
 		config.VolumeBoost = v
+	}
+	if v, ok := body["video_crf"].(float64); ok {
+		config.VideoCRF = int(v)
+	}
+	if v, ok := body["video_preset"].(string); ok {
+		config.VideoPreset = v
+	}
+	if v, ok := body["video_height"].(float64); ok {
+		config.VideoHeight = int(v)
+	}
+	if v, ok := body["audio_bitrate"].(string); ok {
+		config.AudioBitrate = v
 	}
 	if v, ok := body["sonarr_url"].(string); ok {
 		config.SonarrURL = v
@@ -327,6 +352,24 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 	workersRunning = 0
 	w.WriteHeader(http.StatusOK)
+	}
+
+func handleResetErrors(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	result, err := db.Exec("UPDATE files SET status='pending', error='' WHERE status='error'")
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	count, _ := result.RowsAffected()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"reset": count})
+	w.WriteHeader(http.StatusOK)
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +403,13 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 func scanAll() {
 	for _, dir := range config.Directories {
 		filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if info.IsDir() {
+				if info.Name() == "jelly-ready" {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(path))
@@ -420,6 +469,17 @@ func processFile(fileID, path string, originalSize int64) {
 		triggerSonarrMissingSearch(path)
 		return
 	}
+	// Delete and re-grab if no English audio track
+	if !hasEnglishAudio(path) {
+		os.Remove(path)
+		if strings.Contains(path, "/mnt/tvshows/") {
+			triggerSonarrMissingSearch(path)
+		} else {
+			triggerRadarrMissingSearch(path)
+		}
+		updateStatus(fileID, "error", originalSize, "no English audio - deleted for re-download")
+		return
+	}
 	ramFile, err := copyToRamdisk(path)
 	if err != nil {
 		updateStatus(fileID, "error", originalSize, err.Error())
@@ -434,14 +494,15 @@ func processFile(fileID, path string, originalSize int64) {
 	// First attempt: transcode directly
 	inputFile := ramFile
 	transcode := func(inp string) error {
-		c := exec.Command(ffmpegPath(), "-y", "-err_detect", "ignore_err", "-i", inp,
-			"-map", "0:v", "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-			"-vf", "scale=-2:720",
-			"-map", "0:a:m:language:eng?", "-c:a", "aac", "-b:a", "192k",
+		args := []string{"-y", "-err_detect", "ignore_err", "-i", inp,
+			"-map", "0:v", "-c:v", "libx264", "-preset", config.VideoPreset, "-crf", fmt.Sprintf("%d", config.VideoCRF),
+			"-vf", fmt.Sprintf("scale=-2:%d", config.VideoHeight),
+			"-map", "0:a:m:language:eng?", "-c:a", "aac", "-b:a", config.AudioBitrate,
 			"-af", fmt.Sprintf("volume=%.2f", config.VolumeBoost),
 			"-ac", "2",
 			"-sn",
-			"-f", "mp4", outputFile)
+			"-f", "mp4", outputFile}
+		c := exec.Command(ffmpegPath(), args...)
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		return c.Run()
@@ -459,13 +520,39 @@ func processFile(fileID, path string, originalSize int64) {
 			}
 		}
 		defer os.Remove(repairedFile)
-		if rerr2 := transcode(inputFile); rerr2 != nil {
-			os.Remove(outputFile)
-			updateStatus(fileID, "error", originalSize, "ffmpeg: "+rerr2.Error())
-			triggerSonarrMissingSearch(path)
-			return
+				if rerr2 := transcode(inputFile); rerr2 != nil {
+					// Fallback: try H.265 (libx265) if H.264 failed
+					h265Cmd := exec.Command(ffmpegPath(), "-y", "-err_detect", "ignore_err", "-i", inputFile,
+						"-map", "0:v", "-c:v", "libx265", "-preset", config.VideoPreset, "-crf", fmt.Sprintf("%d", config.VideoCRF+4),
+						"-vf", fmt.Sprintf("scale=-2:%d", config.VideoHeight),
+						"-map", "0:a:m:language:eng?", "-c:a", "aac", "-b:a", config.AudioBitrate,
+						"-af", fmt.Sprintf("volume=%.2f", config.VolumeBoost),
+						"-ac", "2", "-sn", "-f", "mp4", outputFile)
+					h265Cmd.Stdout = os.Stdout
+					h265Cmd.Stderr = os.Stderr
+					if h265err := h265Cmd.Run(); h265err == nil {
+						if st, serr := os.Stat(outputFile); serr == nil && st.Size() > 0 {
+							goto copied
+						}
+					}
+					os.Remove(outputFile)
+					// Final fallback: stream copy (no re-encode) for incompatible codecs
+					copyCmd := exec.Command(ffmpegPath(), "-y", "-err_detect", "ignore_err", "-i", inputFile,
+						"-c", "copy", "-f", "mp4", outputFile)
+					copyCmd.Stdout = os.Stdout
+					copyCmd.Stderr = os.Stderr
+					if cerr := copyCmd.Run(); cerr == nil {
+						if st, serr := os.Stat(outputFile); serr == nil && st.Size() > 0 {
+							goto copied
+						}
+					}
+					os.Remove(outputFile)
+					updateStatus(fileID, "error", originalSize, "ffmpeg: "+rerr2.Error())
+					triggerSonarrMissingSearch(path)
+					return
+				}
 		}
-	}
+		copied:
 
 	if !verifyOutput(outputFile, inputFile) {
 		updateStatus(fileID, "error", originalSize, "verification failed")
@@ -496,8 +583,284 @@ func processFile(fileID, path string, originalSize int64) {
 	}
 	os.Remove(outputFile)
 
+	finalPath := path
+	if strings.Contains(path, "/mnt/movies/") {
+		finalPath = categorizeAndMoveMovie(path)
+		if finalPath != path {
+			mu.Lock()
+			db.Exec("UPDATE files SET path=? WHERE id=?", finalPath, fileID)
+			mu.Unlock()
+		}
+	} else if strings.Contains(path, "/mnt/tvshows/") {
+		finalPath = moveTVEpisode(path)
+		if finalPath != path {
+			mu.Lock()
+			db.Exec("UPDATE files SET path=? WHERE id=?", finalPath, fileID)
+			mu.Unlock()
+		}
+	}
+
 	updateStatus(fileID, "done", outputSize, "")
-	notifyLibrary(path)
+	notifyLibrary(finalPath)
+}
+
+func categorizeAndMoveMovie(path string) string {
+	if config.RadarrURL == "" || config.RadarrAPIKey == "" {
+		return path
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, _ := http.NewRequest("GET", config.RadarrURL+"/api/v3/movie", nil)
+	req.Header.Set("X-Api-Key", config.RadarrAPIKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		return path
+	}
+	defer resp.Body.Close()
+	var movies []map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&movies); err != nil {
+		return path
+	}
+	// normalize container paths (/movies) <-> host paths (/mnt/movies) for matching
+	norm := func(p string) string {
+		if strings.HasPrefix(p, "/movies/") {
+			return "/mnt/movies/" + strings.TrimPrefix(p, "/movies/")
+		}
+		if p == "/movies" {
+			return "/mnt/movies"
+		}
+		return p
+	}
+	normPath := norm(path)
+	var movie map[string]interface{}
+	for _, m := range movies {
+		mf, _ := m["movieFile"].(map[string]interface{})
+		if mf != nil {
+			fp, _ := mf["path"].(string)
+			nfp := norm(fp)
+			if nfp == normPath || strings.HasPrefix(normPath, strings.TrimSuffix(nfp, filepath.Base(nfp))) {
+				// match by file path or folder
+				if movie == nil {
+					movie = m
+				}
+			}
+		}
+		if movie == nil {
+			mp, _ := m["path"].(string)
+			nmp := norm(mp)
+			if nmp != "" && (normPath == nmp || strings.HasPrefix(normPath, nmp+"/") || strings.HasPrefix(nmp, filepath.Dir(normPath))) {
+				movie = m
+			}
+		}
+	}
+	// Prefer exact movieFile path match
+	for _, m := range movies {
+		mf, _ := m["movieFile"].(map[string]interface{})
+		if mf != nil {
+			fp, _ := mf["path"].(string)
+			if norm(fp) == normPath {
+				movie = m
+				break
+			}
+		}
+	}
+	if movie == nil {
+		return path
+	}
+	movieID := 0
+	if v, ok := movie["id"].(float64); ok {
+		movieID = int(v)
+	}
+	title, _ := movie["title"].(string)
+	collectionTitle := ""
+	if c, ok := movie["collection"].(map[string]interface{}); ok {
+		collectionTitle, _ = c["title"].(string)
+	}
+	genres := []string{}
+	if g, ok := movie["genres"].([]interface{}); ok {
+		for _, gg := range g {
+			genres = append(genres, fmt.Sprintf("%v", gg))
+		}
+	}
+	genresStr := strings.Join(genres, ",")
+	lowerTitle := strings.ToLower(title)
+	lowerColl := strings.ToLower(collectionTitle)
+	category := "general"
+	if strings.Contains(lowerColl, "star wars") {
+		category = "starwars"
+	} else if strings.Contains(lowerColl, "harry potter") || strings.Contains(lowerColl, "fantastic beasts") {
+		category = "harry-potter"
+	} else if strings.Contains(lowerColl, "marvel") {
+		category = "marvel"
+	} else if strings.Contains(lowerColl, "fast") && strings.Contains(lowerColl, "furious") {
+		category = "fast-and-furious"
+	} else if strings.Contains(lowerColl, "james bond") || strings.Contains(lowerColl, "007") {
+		category = "007"
+	}
+	if category == "general" {
+		marvelTerms := []string{"avengers", "iron man", "thor", "captain america", "spider-man", "spiderman", "black panther", "doctor strange", "guardians of the galaxy", "guardians", "ant-man", "ant man", "captain marvel", "black widow", "eternals", "shang-chi", "shang chi", "deadpool", "x-men", "x men", "fantastic four", "blade", "hulk", "loki", "wanda", "falcon", "winter soldier", "hawkeye", "moon knight", "ms marvel", "ms. marvel", "she-hulk", "she hulk", "daredevil", "punisher", "jessica jones", "luke cage", "iron fist", "defenders", "incredible hulk", "the marvels", "morbius", "venom", "madame web", "kraven", "nova", "secret invasion", "agatha", "wonder man", "vision quest", "logan", "wolverine", "new mutants", "dark phoenix", "thunderbolts", "secret wars", "young avengers", "armor wars", "echo", "what if"}
+		for _, t := range marvelTerms {
+			if strings.Contains(lowerTitle, t) {
+				category = "marvel"
+				break
+			}
+		}
+	}
+	if category == "general" {
+		dcTerms := []string{"batman", "superman", "justice league", "aquaman", "shazam", "suicide squad", "wonder woman", "joker"}
+		for _, t := range dcTerms {
+			if strings.Contains(lowerColl, t) || strings.Contains(lowerTitle, t) {
+				category = "dc"
+				break
+			}
+		}
+	}
+	if category == "general" {
+		if strings.Contains(genresStr, "Documentary") {
+			category = "documentaries"
+		} else if strings.Contains(genresStr, "Horror") {
+			category = "horror"
+		} else if strings.Contains(genresStr, "Animation") {
+			category = "kids-cartoon"
+		} else if strings.Contains(genresStr, "Family") {
+			category = "kids-movies"
+		}
+	}
+	if category == "general" {
+		if strings.Contains(lowerTitle, "star wars") {
+			category = "starwars"
+		} else if strings.Contains(lowerTitle, "harry potter") || strings.Contains(lowerTitle, "fantastic beasts") {
+			category = "harry-potter"
+		}
+	}
+
+	movieDir := filepath.Dir(path)
+	folderName := filepath.Base(movieDir)
+	newDir := filepath.Join("/mnt/movies", "jelly-ready", category, folderName)
+	if _, err := os.Stat(movieDir); err != nil {
+		return path
+	}
+	if _, err := os.Stat(newDir); err == nil {
+		return path
+	}
+	os.MkdirAll(filepath.Dir(newDir), 0755)
+	if err := os.Rename(movieDir, newDir); err != nil {
+		log.Printf("categorizeAndMoveMovie: move failed: %v", err)
+		return path
+	}
+	newPath := filepath.Join(newDir, filepath.Base(path))
+	// update Radarr movie path (container paths)
+	containerNewPath := strings.Replace(newDir, "/mnt/movies", "/movies", 1)
+	movie["path"] = containerNewPath
+	body, _ := json.Marshal(movie)
+	ureq, _ := http.NewRequest("PUT", fmt.Sprintf("%s/movie/%d", config.RadarrURL, movieID), strings.NewReader(string(body)))
+	ureq.Header.Set("X-Api-Key", config.RadarrAPIKey)
+	ureq.Header.Set("Content-Type", "application/json")
+	client.Do(ureq)
+	// trigger rescan
+	rescanBody := fmt.Sprintf(`{"name":"RescanMovie","movieId":%d}`, movieID)
+	rreq, _ := http.NewRequest("POST", config.RadarrURL+"/api/v3/command", strings.NewReader(rescanBody))
+	rreq.Header.Set("X-Api-Key", config.RadarrAPIKey)
+	rreq.Header.Set("Content-Type", "application/json")
+	client.Do(rreq)
+	// jellyfin refresh
+	if config.JellyfinURL != "" && config.JellyfinAPIKey != "" {
+		jreq, _ := http.NewRequest("POST", config.JellyfinURL+"/Library/Refresh?ApiKey="+config.JellyfinAPIKey, nil)
+		client.Do(jreq)
+	}
+	return newPath
+}
+
+func moveTVEpisode(path string) string {
+	if config.SonarrURL == "" || config.SonarrAPIKey == "" {
+		return path
+	}
+	if !strings.Contains(path, "/mnt/tvshows/") {
+		return path
+	}
+	if strings.Contains(path, "/jelly-ready/") {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	// /mnt/tvshows/Show/Season/Episode
+	if len(parts) < 6 {
+		return path
+	}
+	show := parts[3]
+	season := parts[4]
+	ep := parts[5]
+	newEp := ep
+	if strings.HasSuffix(newEp, ".mkv") {
+		newEp = strings.TrimSuffix(newEp, ".mkv") + ".mp4"
+	}
+	src := path
+	dstDir := filepath.Join("/mnt/tvshows", "jelly-ready", show, season)
+	dst := filepath.Join(dstDir, newEp)
+	if _, err := os.Stat(src); err != nil {
+		return path
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return path
+	}
+	os.MkdirAll(dstDir, 0755)
+	if err := os.Rename(src, dst); err != nil {
+		log.Printf("moveTVEpisode: move failed: %v", err)
+		return path
+	}
+	newPath := dst
+	// update Sonarr episode file path
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, _ := http.NewRequest("GET", config.SonarrURL+"/api/v3/series", nil)
+	req.Header.Set("X-Api-Key", config.SonarrAPIKey)
+	resp, err := client.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		var series []map[string]interface{}
+		json.NewDecoder(resp.Body).Decode(&series)
+		containerShow := "/tvshows/" + show
+		for _, ser := range series {
+			sp, _ := ser["path"].(string)
+			if sp == containerShow {
+				seriesID := 0
+				if v, ok := ser["id"].(float64); ok {
+					seriesID = int(v)
+				}
+				// find episodefile by old path
+				ereq, _ := http.NewRequest("GET", fmt.Sprintf("%s/episodefile?seriesId=%d", config.SonarrURL, seriesID), nil)
+				ereq.Header.Set("X-Api-Key", config.SonarrAPIKey)
+				eresp, eerr := client.Do(ereq)
+				if eerr == nil {
+					defer eresp.Body.Close()
+					var efiles []map[string]interface{}
+					json.NewDecoder(eresp.Body).Decode(&efiles)
+					oldContainer := "/tvshows/" + show + "/" + season + "/" + ep
+					newContainer := "/tvshows/jelly-ready/" + show + "/" + season + "/" + newEp
+					for _, ef := range efiles {
+						if ef["path"] == oldContainer {
+							ef["path"] = newContainer
+							body, _ := json.Marshal(ef)
+							ureq, _ := http.NewRequest("PUT", fmt.Sprintf("%s/episodefile/%v", config.SonarrURL, ef["id"]), strings.NewReader(string(body)))
+							ureq.Header.Set("X-Api-Key", config.SonarrAPIKey)
+							ureq.Header.Set("Content-Type", "application/json")
+							client.Do(ureq)
+						}
+					}
+				}
+				// trigger rescan
+				rbody := fmt.Sprintf(`{"name":"RescanSeries","seriesId":%d}`, seriesID)
+				rreq, _ := http.NewRequest("POST", config.SonarrURL+"/api/v3/command", strings.NewReader(rbody))
+				rreq.Header.Set("X-Api-Key", config.SonarrAPIKey)
+				rreq.Header.Set("Content-Type", "application/json")
+				client.Do(rreq)
+				break
+			}
+		}
+	}
+	// jellyfin refresh
+	if config.JellyfinURL != "" && config.JellyfinAPIKey != "" {
+		jreq, _ := http.NewRequest("POST", config.JellyfinURL+"/Library/Refresh?ApiKey="+config.JellyfinAPIKey, nil)
+		client.Do(jreq)
+	}
+	return newPath
 }
 
 func notifyLibrary(path string) {
@@ -613,6 +976,50 @@ func triggerSonarrMissingSearch(path string) {
 }
 
 
+func triggerRadarrMissingSearch(path string) {
+	if config.RadarrURL == "" || config.RadarrAPIKey == "" {
+		return
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, _ := http.NewRequest("GET", config.RadarrURL+"/api/v3/movie", nil)
+	req.Header.Set("X-Api-Key", config.RadarrAPIKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var movies []map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&movies); err != nil {
+		return
+	}
+	for _, m := range movies {
+		movieFile, _ := m["movieFile"].(map[string]interface{})
+		if movieFile != nil {
+			fp, _ := movieFile["path"].(string)
+			if fp != "" && strings.HasPrefix(path, filepath.Dir(fp)) {
+				movieID := int(m["id"].(float64))
+				cmdReq, _ := http.NewRequest("POST", config.RadarrURL+"/api/v3/command",
+					strings.NewReader(fmt.Sprintf(`{"name":"MoviesSearch","movieIds":[%d]}`, movieID)))
+				cmdReq.Header.Set("Content-Type", "application/json")
+				cmdReq.Header.Set("X-Api-Key", config.RadarrAPIKey)
+				client.Do(cmdReq)
+				break
+			}
+		}
+		// also match by movie path prefix
+		mp, _ := m["path"].(string)
+		if mp != "" && strings.HasPrefix(path, mp) {
+			movieID := int(m["id"].(float64))
+			cmdReq, _ := http.NewRequest("POST", config.RadarrURL+"/api/v3/command",
+				strings.NewReader(fmt.Sprintf(`{"name":"MoviesSearch","movieIds":[%d]}`, movieID)))
+			cmdReq.Header.Set("Content-Type", "application/json")
+			cmdReq.Header.Set("X-Api-Key", config.RadarrAPIKey)
+			client.Do(cmdReq)
+			break
+		}
+	}
+}
+
 func copyToRamdisk(src string) (string, error) {
 	if err := os.MkdirAll(config.RamDiskPath, 0755); err != nil {
 		return "", err
@@ -702,6 +1109,15 @@ func probeAudioCodec(path string) (string, error) {
 	cmd := exec.Command(ffprobePath(), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", path)
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+func hasEnglishAudio(path string) bool {
+	cmd := exec.Command(ffprobePath(), "-v", "error", "-select_streams", "a:m:language:eng", "-show_entries", "stream=index", "-of", "csv=p=0", path)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) != ""
 }
 
 func copyFile(src, dst string) error {

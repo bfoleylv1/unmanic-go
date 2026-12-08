@@ -1,0 +1,266 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+// WorkerNode describes a transcode node the orchestrator can dispatch to.
+type WorkerNode struct {
+	Name       string   `json:"name"`
+	URL        string   `json:"url"`         // empty, or matching node_name, means "run locally"
+	Token      string   `json:"token"`       // sent as X-Worker-Token
+	MediaTypes []string `json:"media_types"` // "movie", "tv"
+	Workers    int      `json:"workers"`     // max concurrent transcodes on this node
+}
+
+// Config is the single source of runtime configuration. It lives as JSON in
+// the settings table and is patched over HTTP through /api/config.
+type Config struct {
+	ListenAddr string `json:"listen_addr"`
+
+	// Seerr (request/discovery)
+	SeerrURL         string `json:"seerr_url"`
+	SeerrAPIKey      string `json:"seerr_api_key"`
+	SeerrPollMinutes int    `json:"seerr_poll_minutes"`
+
+	// Prowlarr (indexer search)
+	ProwlarrURL    string `json:"prowlarr_url"`
+	ProwlarrAPIKey string `json:"prowlarr_api_key"`
+
+	// SABnzbd (downloader)
+	SabnzbdURL            string `json:"sabnzbd_url"`
+	SabnzbdAPIKey         string `json:"sabnzbd_api_key"`
+	SabnzbdMoviesCategory string `json:"sabnzbd_movies_category"`
+	SabnzbdTVCategory     string `json:"sabnzbd_tv_category"`
+
+	// Paths
+	StagingDir string `json:"staging_dir"`
+	MoviesDir  string `json:"movies_dir"`
+	TVDir      string `json:"tv_dir"`
+
+	// Canonical naming (tokens: {title} {year} {season} {season02} {episode}
+	// {episode02} {episode_title}); the extension is appended automatically.
+	MoviePathTemplate string `json:"movie_path_template"`
+	TVPathTemplate    string `json:"tv_path_template"`
+
+	// Library refresh
+	JellyfinURL      string `json:"jellyfin_url"`
+	JellyfinToken    string `json:"jellyfin_token"`
+	SeerrJellyfinJob string `json:"seerr_jellyfin_job"`
+
+	// Transcoding
+	VideoCRF           int     `json:"video_crf"`
+	VideoPreset        string  `json:"video_preset"`
+	VideoHeight        int     `json:"video_height"`
+	AudioBitrate       string  `json:"audio_bitrate"`
+	VolumeBoost        float64 `json:"volume_boost"`
+	FFmpegPath         string  `json:"ffmpeg_path"`
+	FFprobePath        string  `json:"ffprobe_path"`
+	PreferEnglishAudio bool    `json:"prefer_english_audio"`
+	Workers            int     `json:"workers"` // max concurrent local transcodes
+
+	// Release filtering
+	BlockedTags    []string `json:"blocked_tags"`
+	PreferSources  []string `json:"prefer_sources"`
+	PreferCodecs   []string `json:"prefer_codecs"`
+	MaxReleaseGB   float64  `json:"max_release_gb"`   // movie cap
+	MaxEpisodeGB   float64  `json:"max_episode_gb"`   // TV episode cap
+	RateLimitSec   int      `json:"rate_limit_sec"`   // pacing between indexer calls
+	RequireEnglish bool     `json:"require_english"`  // only grab releases with English audio tags
+
+	// Pipeline behaviour
+	SearchIntervalSec  int `json:"search_interval_sec"`
+	MonitorIntervalSec int `json:"monitor_interval_sec"`
+	MaxRetry           int `json:"max_retry"`
+
+	// Node topology
+	Mode            string       `json:"mode"` // "orchestrator" or "worker"
+	NodeName        string       `json:"node_name"`
+	OrchestratorURL string       `json:"orchestrator_url"`
+	WorkerToken     string       `json:"worker_token"`
+	Nodes           []WorkerNode `json:"nodes"`
+
+	// Runtime controls
+	Paused       bool   `json:"paused"`
+	WebhookToken string `json:"webhook_token"`
+}
+
+var config = defaultConfig()
+
+func defaultConfig() Config {
+	return Config{
+		ListenAddr:       ":8080",
+		SeerrURL:         "http://localhost:5055",
+		SeerrPollMinutes: 10,
+		ProwlarrURL:      "http://localhost:9696",
+		SabnzbdURL:       "http://localhost:8080",
+		SabnzbdMoviesCategory: "unmanic-movies",
+		SabnzbdTVCategory:     "unmanic-tv",
+		StagingDir:       "/mnt/backup/staging",
+		MoviesDir:        "/mnt/movies",
+		TVDir:            "/mnt/tv",
+		MoviePathTemplate: "{title} ({year})/{title} ({year})",
+		TVPathTemplate:    "{title} ({year})/Season {season02}/{title} - S{season02}E{episode02} - {episode_title}",
+		JellyfinURL:      "http://192.168.10.171:8096",
+		SeerrJellyfinJob: "jellyfin-recent-scan",
+		VideoCRF:         23,
+		VideoPreset:      "fast",
+		VideoHeight:      720,
+		AudioBitrate:     "192k",
+		VolumeBoost:      1.5,
+		FFmpegPath:       "./ffmpeg",
+		FFprobePath:      "./ffprobe",
+		PreferEnglishAudio: true,
+		Workers:          2,
+		BlockedTags:      []string{"CAM", "HDCAM", "TS", "HDTS", "TC", "TELESYNC", "SCR", "SCREENER", "DVDSCR", "HC", "HARDCODED", "KORSUB", "PASSWORDED", "NUKED"},
+		PreferSources:    []string{"WEB-DL", "BluRay", "WEBRip", "HDTV"},
+		PreferCodecs:     []string{"x264", "x265", "HEVC"},
+		MaxReleaseGB:     15,
+		MaxEpisodeGB:     5,
+		RateLimitSec:     1,
+		RequireEnglish:   true,
+		SearchIntervalSec:  60,
+		MonitorIntervalSec: 15,
+		MaxRetry:           24,
+		Mode:               "orchestrator",
+		NodeName:           "plex",
+		OrchestratorURL:    "http://10.10.10.1:8080",
+		Nodes: []WorkerNode{
+			{Name: "plex", MediaTypes: []string{"tv"}, Workers: 2},
+			{Name: "home-one", URL: "http://10.10.10.2:8080", MediaTypes: []string{"movie"}, Workers: 2},
+			{Name: "inspiron-qsv", MediaTypes: []string{"movie"}, Workers: 1},
+		},
+	}
+}
+
+func loadConfig() {
+	config = defaultConfig()
+	var raw string
+	if err := db.QueryRow("SELECT value FROM settings WHERE key='config'").Scan(&raw); err == nil && raw != "" {
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			log.Printf("config: load failed, using defaults: %v", err)
+		}
+	}
+}
+
+func saveConfig() error {
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('config', ?)", string(raw))
+	return err
+}
+
+// applyConfigPatch merges a JSON object into the live config using the struct's
+// json tags, so partial updates (and the settings UI) never clobber other keys.
+func applyConfigPatch(patch map[string]json.RawMessage) error {
+	v := reflect.ValueOf(&config).Elem()
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		tag := strings.Split(field.Tag.Get("json"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		raw, ok := patch[tag]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(raw, v.Field(i).Addr().Interface()); err != nil {
+			return fmt.Errorf("%s: %w", tag, err)
+		}
+	}
+	return nil
+}
+
+func applyEnvOverrides() {
+	if v := os.Getenv("UNMANIC_ADDR"); v != "" {
+		config.ListenAddr = v
+	}
+	if v := os.Getenv("UNMANIC_MODE"); v != "" {
+		config.Mode = v
+	}
+	if v := os.Getenv("UNMANIC_NODE"); v != "" {
+		config.NodeName = v
+	}
+	if v := os.Getenv("UNMANIC_ORCHESTRATOR"); v != "" {
+		config.OrchestratorURL = v
+	}
+}
+
+// renderPathTemplate expands the naming tokens used for library paths.
+func renderPathTemplate(tmpl string, w *WantedItem) string {
+	year := ""
+	if w.Year > 0 {
+		year = strconv.Itoa(w.Year)
+	}
+	epTitle := sanitizeName(w.EpisodeTitle)
+	if epTitle == "Unknown" {
+		epTitle = ""
+	}
+	r := strings.NewReplacer(
+		"{title}", sanitizeName(w.Title),
+		"{year}", year,
+		"{season}", strconv.Itoa(w.Season),
+		"{season02}", fmt.Sprintf("%02d", w.Season),
+		"{episode}", strconv.Itoa(w.Episode),
+		"{episode02}", fmt.Sprintf("%02d", w.Episode),
+		"{episode_title}", epTitle,
+	)
+	out := r.Replace(tmpl)
+	out = strings.ReplaceAll(out, " ()", "")
+	out = strings.ReplaceAll(out, " -  - ", " - ")
+	out = strings.ReplaceAll(out, " -  - ", " - ")
+	out = strings.TrimSuffix(out, " -")
+	out = strings.TrimSuffix(out, " - ")
+	out = strings.TrimSpace(out)
+	if out == "" {
+		out = "Unknown"
+	}
+	return filepathFromSlash(out)
+}
+
+func nodeFor(mediaType string) WorkerNode {
+	for _, n := range config.Nodes {
+		for _, t := range n.MediaTypes {
+			if strings.EqualFold(t, mediaType) {
+				return n
+			}
+		}
+	}
+	return WorkerNode{Name: config.NodeName, Workers: config.Workers}
+}
+
+func findNode(name string) WorkerNode {
+	for _, n := range config.Nodes {
+		if n.Name == name {
+			return n
+		}
+	}
+	return WorkerNode{Name: name, Workers: config.Workers}
+}
+
+func nodeIsLocal(n WorkerNode) bool {
+	return n.URL == "" || strings.EqualFold(n.Name, config.NodeName)
+}
+
+func isTV(mediaType string) bool {
+	return strings.EqualFold(mediaType, "tv") || strings.EqualFold(mediaType, "series")
+}
+
+func normalizeMediaType(s string) string {
+	switch strings.ToLower(s) {
+	case "movie", "movies", "film":
+		return "movie"
+	case "tv", "series", "show", "tvshow":
+		return "tv"
+	}
+	return strings.ToLower(s)
+}
