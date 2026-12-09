@@ -1,0 +1,29 @@
+{{define "dashboard"}}
+<section class="tab">
+
+  <div id="stats-bar" sse-swap="stats-bar" hx-swap="innerHTML">
+    {{template "stats-bar" .}}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Live Transcodes</h2>
+      <span class="muted small">streaming over SSE · 1s refresh</span>
+    </div>
+    <div id="workers-grid" class="workers-grid" sse-swap="workers" hx-swap="innerHTML">
+      {{template "workers-grid" .}}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Activity</h2>
+      <span class="muted small">live ticker</span>
+    </div>
+    <ul id="activity-feed" class="activity-feed" sse-swap="activity-item" hx-swap="afterbegin">
+      {{range .Activity}}{{template "activity-item" .}}{{end}}
+    </ul>
+  </div>
+
+</section>
+{{end}}

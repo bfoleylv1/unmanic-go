@@ -1,0 +1,86 @@
+{{define "history"}}
+<section class="tab">
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Transcodes &amp; Moves</h2>
+      <span class="muted small">size delta · encode time · sync status</span>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Node</th>
+            <th>Destination</th>
+            <th class="num">Source</th>
+            <th class="num">Output</th>
+            <th class="num">Saved</th>
+            <th class="num">Encode</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Jobs}}
+          <tr>
+            <td><span class="cell-title" onclick="openDrawer('/ui/drawer/job/{{.ID}}')">{{.Title}}{{if or .Season .Episode}} <span class="faint">S{{printf "%02d" .Season}}E{{printf "%02d" .Episode}}</span>{{end}}</span></td>
+            <td class="muted">{{.WorkerNode}}</td>
+            <td class="mono" style="font-size:11px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.DestPath}}</td>
+            <td class="num muted">{{bytes .SourceBytes}}</td>
+            <td class="num muted">{{bytes .OutputBytes}}</td>
+            <td class="num">
+              {{if and (eq .Status "done") (gt .SourceBytes .OutputBytes)}}
+                <span class="st-fulfilled">{{bytes (sub .SourceBytes .OutputBytes)}}</span>
+                <span class="faint small">({{pct (savedPct .)}}%)</span>
+              {{else}}—{{end}}
+            </td>
+            <td class="num muted">{{dur .DurationSec}}</td>
+            <td><span class="pill {{pillClass .Status}}">{{statuslabel .Status}}</span></td>
+            <td class="row-actions"><button class="btn btn-sm" onclick="openDrawer('/ui/drawer/job/{{.ID}}')">Inspect</button></td>
+          </tr>
+        {{else}}
+          <tr><td colspan="9"><div class="empty-state">No transcode history yet.</div></td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Grab History</h2>
+      <span class="muted small">Prowlarr → SABnzbd</span>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Release</th>
+            <th>Indexer</th>
+            <th class="num">Size</th>
+            <th>Status</th>
+            <th>Storage</th>
+            <th>When</th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Grabs}}
+          <tr>
+            <td class="mono" style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.ReleaseTitle}}</td>
+            <td class="muted">{{.Indexer}}</td>
+            <td class="num muted">{{bytes .SizeBytes}}</td>
+            <td><span class="pill {{pillClass .Status}}">{{statuslabel .Status}}</span></td>
+            <td class="mono" style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.StoragePath}}</td>
+            <td class="muted">{{ago .UpdatedAt}}</td>
+          </tr>
+        {{else}}
+          <tr><td colspan="6"><div class="empty-state">No grabs recorded yet.</div></td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</section>
+{{end}}

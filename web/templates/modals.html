@@ -1,0 +1,62 @@
+{{define "releases-modal"}}
+<div class="modal">
+  <div class="modal-head">
+    <h3>Release Picker — {{.WantedItem.Title}}{{if .WantedItem.Year}} ({{.WantedItem.Year}}){{end}}
+      {{if isTVPtr .WantedItem.MediaType}}<span class="faint">S{{printf "%02d" .WantedItem.Season}}E{{printf "%02d" .WantedItem.Episode}}</span>{{end}}
+    </h3>
+    <button class="btn btn-sm close" onclick="closeModal()">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="table-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Release</th>
+            <th>Indexer</th>
+            <th class="num">Size</th>
+            <th class="num">Age</th>
+            <th class="num">Score</th>
+            <th>Verdict</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Releases}}
+          <tr>
+            <td>
+              <div class="mono" style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Title}}</div>
+              {{if .Parsed}}
+              <div class="faint small">
+                {{if .Parsed.Resolution}}{{.Parsed.Resolution}}{{end}}
+                {{if .Parsed.Quality}}· {{.Parsed.Quality}}{{end}}
+                {{if .Parsed.Codec}}· {{.Parsed.Codec}}{{end}}
+                {{if .Parsed.Group}}· {{.Parsed.Group}}{{end}}
+                {{if .Parsed.Language}}· {{.Parsed.Language}}{{end}}
+              </div>
+              {{end}}
+            </td>
+            <td class="muted">{{.Indexer}}</td>
+            <td class="num muted">{{bytes .Size}}</td>
+            <td class="num muted">{{age .AgeMinutes}}</td>
+            <td class="num">{{.Score}}</td>
+            <td>
+              {{if .Reject}}
+                <span class="pill red">{{.Reject}}</span>
+              {{else}}
+                <span class="pill green">accepted</span>
+              {{end}}
+            </td>
+            <td class="row-actions">
+              <button class="btn btn-sm btn-primary" {{if .Reject}}disabled{{end}}
+                      onclick="grabRelease({{$.WantedItem.ID}}, '{{.GUID}}', this)">Grab</button>
+            </td>
+          </tr>
+        {{else}}
+          <tr><td colspan="7"><div class="empty-state">No releases returned by Prowlarr.</div></td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{{end}}

@@ -1,0 +1,75 @@
+{{define "wanted"}}
+<section class="tab">
+  <div class="panel">
+    <div class="chips">
+      <a class="chip {{if or (eq .Filter "") (eq .Filter "all")}}active{{end}}"
+         hx-get="/ui/tab/wanted" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">All</a>
+      <a class="chip {{if eq .Filter "movie"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=movie" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">Movies</a>
+      <a class="chip {{if eq .Filter "tv"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=tv" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">TV</a>
+      <span style="width:1px;background:var(--border);margin:0 4px"></span>
+      <a class="chip {{if eq .Filter "wanted"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=wanted" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">Wanted</a>
+      <a class="chip {{if eq .Filter "grabbed"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=grabbed" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">Grabbed</a>
+      <a class="chip {{if eq .Filter "fulfilled"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=fulfilled" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">Fulfilled</a>
+      <a class="chip {{if eq .Filter "failed"}}active{{end}}"
+         hx-get="/ui/tab/wanted?filter=failed" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true">Failed</a>
+    </div>
+
+    <div class="bulk-bar">
+      <span class="sel-count" id="sel-count">0 selected</span>
+      <button class="btn btn-sm" onclick="bulkAction('search')">Search Selected</button>
+      <button class="btn btn-sm" onclick="bulkAction('fulfill')">Mark Fulfilled</button>
+      <button class="btn btn-sm" onclick="bulkAction('reset')">Reset Failed</button>
+    </div>
+
+    <div class="table-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th class="check-col"><input type="checkbox" onclick="toggleAll(this.checked)"></th>
+            <th>Type</th>
+            <th>Title</th>
+            <th>Episode</th>
+            <th>Air Date</th>
+            <th>Status</th>
+            <th class="num">Retry</th>
+            <th>Next Search</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Wanted}}
+          <tr>
+            <td class="check-col"><input type="checkbox" class="row-check" value="{{.ID}}"></td>
+            <td><span class="pill gray">{{typelabel .MediaType}}</span></td>
+            <td>
+              <span class="cell-title" onclick="openDrawer('/ui/drawer/wanted/{{.ID}}')">
+                {{.Title}}{{if .Year}} <span class="faint">({{.Year}})</span>{{end}}
+              </span>
+            </td>
+            <td class="muted">{{ep .}}</td>
+            <td class="muted">
+              {{if .AirDate}}{{.AirDate}}{{if unreleased .AirDate}} <span class="pill amber">Unreleased</span>{{end}}{{else}}—{{end}}
+            </td>
+            <td><span class="pill {{pillClass .Status}} {{if eq .Status "transcoding"}}live{{end}}">{{statuslabel .Status}}</span></td>
+            <td class="num">{{.RetryCount}}</td>
+            <td class="muted">{{ts .NextSearchAt}}</td>
+            <td class="row-actions">
+              <button class="btn btn-sm" onclick="wantedAction({{.ID}}, 'search')">Auto Search</button>
+              <button class="btn btn-sm" onclick="openModal('/ui/modal/releases/{{.ID}}')">Find</button>
+              <button class="btn btn-sm" onclick="wantedAction({{.ID}}, 'fulfill')">Fulfill</button>
+            </td>
+          </tr>
+        {{else}}
+          <tr><td colspan="9"><div class="empty-state">No wanted items. Requests will appear here after a Seerr sync.</div></td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{{end}}

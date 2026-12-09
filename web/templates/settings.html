@@ -1,0 +1,259 @@
+{{define "settings"}}
+<section class="tab">
+<form id="settings-form" onsubmit="saveSettings(event)">
+
+  <div class="panel">
+    <div class="panel-head"><h2>Connections</h2>
+      <span class="muted small">all integrations · API keys stored locally in SQLite</span>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label>Seerr URL</label>
+          <input name="seerr_url" value="{{.Config.SeerrURL}}" placeholder="http://localhost:5055">
+        </div>
+        <div class="field">
+          <label>Seerr API Key</label>
+          <input name="seerr_api_key" value="{{.Config.SeerrAPIKey}}">
+        </div>
+        <div class="field">
+          <label>Prowlarr URL</label>
+          <input name="prowlarr_url" value="{{.Config.ProwlarrURL}}" placeholder="http://localhost:9696">
+        </div>
+        <div class="field">
+          <label>Prowlarr API Key</label>
+          <input name="prowlarr_api_key" value="{{.Config.ProwlarrAPIKey}}">
+        </div>
+        <div class="field">
+          <label>SABnzbd URL</label>
+          <input name="sabnzbd_url" value="{{.Config.SabnzbdURL}}" placeholder="http://localhost:8080">
+        </div>
+        <div class="field">
+          <label>SABnzbd API Key</label>
+          <input name="sabnzbd_api_key" value="{{.Config.SabnzbdAPIKey}}">
+        </div>
+        <div class="field">
+          <label>Jellyfin URL</label>
+          <input name="jellyfin_url" value="{{.Config.JellyfinURL}}" placeholder="http://192.168.10.171:8096">
+        </div>
+        <div class="field">
+          <label>Jellyfin Token</label>
+          <input name="jellyfin_token" value="{{.Config.JellyfinToken}}">
+        </div>
+      </div>
+
+      <div class="section-title" style="margin-top:18px">Connection Tests</div>
+      <div class="test-row">
+        <span class="svc">Seerr</span>
+        <button type="button" class="btn btn-sm" onclick="testService('seerr', this)">Test</button>
+        <span id="test-seerr" class="test-result"></span>
+      </div>
+      <div class="test-row">
+        <span class="svc">Prowlarr</span>
+        <button type="button" class="btn btn-sm" onclick="testService('prowlarr', this)">Test</button>
+        <span id="test-prowlarr" class="test-result"></span>
+      </div>
+      <div class="test-row">
+        <span class="svc">SABnzbd</span>
+        <button type="button" class="btn btn-sm" onclick="testService('sabnzbd', this)">Test</button>
+        <span id="test-sabnzbd" class="test-result"></span>
+      </div>
+      <div class="test-row">
+        <span class="svc">Jellyfin</span>
+        <button type="button" class="btn btn-sm" onclick="testService('jellyfin', this)">Test</button>
+        <span id="test-jellyfin" class="test-result"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h2>Indexers &amp; Release Filters</h2>
+      <span class="muted small">applied to every Prowlarr result via go-ptn parsing</span>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label>Blocked Tags</label>
+          <input name="blocked_tags" data-list="1" value="{{join .Config.BlockedTags ", "}}" placeholder="CAM, TS, HC, KORSUB">
+          <span class="hint">Comma-separated; matching releases are rejected.</span>
+        </div>
+        <div class="field">
+          <label>Preferred Sources</label>
+          <input name="prefer_sources" data-list="1" value="{{join .Config.PreferSources ", "}}" placeholder="WEB-DL, BluRay">
+        </div>
+        <div class="field">
+          <label>Preferred Codecs</label>
+          <input name="prefer_codecs" data-list="1" value="{{join .Config.PreferCodecs ", "}}" placeholder="x264, x265">
+        </div>
+        <div class="field">
+          <label>Categories — Movies / TV</label>
+          <div class="field-row">
+            <input name="sabnzbd_movies_category" value="{{.Config.SabnzbdMoviesCategory}}">
+            <input name="sabnzbd_tv_category" value="{{.Config.SabnzbdTVCategory}}">
+          </div>
+        </div>
+        <div class="field">
+          <label>Max Movie Size (GB)</label>
+          <input type="number" step="0.5" name="max_release_gb" value="{{.Config.MaxReleaseGB}}">
+        </div>
+        <div class="field">
+          <label>Max Episode Size (GB)</label>
+          <input type="number" step="0.5" name="max_episode_gb" value="{{.Config.MaxEpisodeGB}}">
+        </div>
+        <div class="field">
+          <label>Indexer Pacing (seconds)</label>
+          <input type="number" name="rate_limit_sec" value="{{.Config.RateLimitSec}}">
+        </div>
+        <div class="field">
+          <label>Search Schedule (seconds)</label>
+          <input type="number" name="search_interval_sec" value="{{.Config.SearchIntervalSec}}">
+        </div>
+        <div class="field">
+          <label>Monitor Schedule (seconds)</label>
+          <input type="number" name="monitor_interval_sec" value="{{.Config.MonitorIntervalSec}}">
+        </div>
+        <div class="field">
+          <label>Max Retries</label>
+          <input type="number" name="max_retry" value="{{.Config.MaxRetry}}">
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <label class="check-line"><input type="checkbox" name="require_english" {{if .Config.RequireEnglish}}checked{{end}}> Require English audio tag</label>
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <label class="check-line"><input type="checkbox" name="prefer_english_audio" {{if .Config.PreferEnglishAudio}}checked{{end}}> Prefer English audio track</label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h2>Transcode &amp; Nodes</h2>
+      <span class="muted small">720p H.264 / AAC MP4 · FFmpeg ladder with verify</span>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label>Target Height</label>
+          <input type="number" name="video_height" value="{{.Config.VideoHeight}}">
+        </div>
+        <div class="field">
+          <label>CRF</label>
+          <input type="number" name="video_crf" value="{{.Config.VideoCRF}}">
+        </div>
+        <div class="field">
+          <label>Preset</label>
+          <input name="video_preset" value="{{.Config.VideoPreset}}">
+        </div>
+        <div class="field">
+          <label>Audio Bitrate</label>
+          <input name="audio_bitrate" value="{{.Config.AudioBitrate}}">
+        </div>
+        <div class="field">
+          <label>Volume Boost</label>
+          <input type="number" step="0.1" name="volume_boost" value="{{.Config.VolumeBoost}}">
+        </div>
+        <div class="field">
+          <label>Local Workers</label>
+          <input type="number" name="workers" value="{{.Config.Workers}}">
+        </div>
+        <div class="field">
+          <label>FFmpeg Path</label>
+          <input name="ffmpeg_path" value="{{.Config.FFmpegPath}}">
+        </div>
+        <div class="field">
+          <label>FFprobe Path</label>
+          <input name="ffprobe_path" value="{{.Config.FFprobePath}}">
+        </div>
+        <div class="field">
+          <label>Mode</label>
+          <select name="mode">
+            <option value="orchestrator" {{if eq .Config.Mode "orchestrator"}}selected{{end}}>orchestrator</option>
+            <option value="worker" {{if eq .Config.Mode "worker"}}selected{{end}}>worker</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Node Name</label>
+          <input name="node_name" value="{{.Config.NodeName}}">
+        </div>
+        <div class="field">
+          <label>Orchestrator URL</label>
+          <input name="orchestrator_url" value="{{.Config.OrchestratorURL}}">
+        </div>
+        <div class="field">
+          <label>Worker Token</label>
+          <input name="worker_token" value="{{.Config.WorkerToken}}">
+        </div>
+        <div class="field">
+          <label>Seerr Jellyfin Job</label>
+          <input name="seerr_jellyfin_job" value="{{.Config.SeerrJellyfinJob}}">
+        </div>
+        <div class="field">
+          <label>Webhook Token</label>
+          <input name="webhook_token" value="{{.Config.WebhookToken}}">
+        </div>
+      </div>
+
+      <div class="section-title" style="margin-top:18px">Node Topology</div>
+      <div class="table-wrap">
+        <table class="grid">
+          <thead><tr><th>Node</th><th>URL</th><th>Media Types</th><th class="num">Workers</th><th>State</th></tr></thead>
+          <tbody>
+          {{range .Nodes}}
+            <tr>
+              <td><b>{{index . "name"}}</b></td>
+              <td class="muted mono">{{if index . "url"}}{{index . "url"}}{{else}}local{{end}}</td>
+              <td class="muted">{{join (index . "media_types") ", "}}</td>
+              <td class="num muted">{{index . "workers"}}</td>
+              <td>{{if index . "online"}}<span class="pill green">online</span>{{else}}<span class="pill red">offline</span>{{end}}</td>
+            </tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h2>Paths &amp; Naming</h2>
+      <span class="muted small">tokens: {title} {year} {season02} {episode02} {episode_title}</span>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label>Staging Directory</label>
+          <input name="staging_dir" value="{{.Config.StagingDir}}">
+        </div>
+        <div class="field">
+          <label>Movies Directory</label>
+          <input name="movies_dir" value="{{.Config.MoviesDir}}">
+        </div>
+        <div class="field">
+          <label>TV Directory</label>
+          <input name="tv_dir" value="{{.Config.TVDir}}">
+        </div>
+        <div class="field">
+          <label>Seerr Poll Minutes</label>
+          <input type="number" name="seerr_poll_minutes" value="{{.Config.SeerrPollMinutes}}">
+        </div>
+        <div class="field">
+          <label>Movie Path Template</label>
+          <input name="movie_path_template" value="{{.Config.MoviePathTemplate}}">
+        </div>
+        <div class="field">
+          <label>TV Path Template</label>
+          <input name="tv_path_template" value="{{.Config.TVPathTemplate}}">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div style="display:flex;justify-content:flex-end;gap:10px">
+    <button type="button" class="btn" onclick="refreshTab()">Discard</button>
+    <button type="submit" class="btn btn-primary">Save Configuration</button>
+  </div>
+
+</form>
+</section>
+{{end}}

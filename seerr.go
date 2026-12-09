@@ -24,8 +24,8 @@ type seerrClient struct {
 
 func newSeerr() *seerrClient {
 	return &seerrClient{
-		base: strings.TrimRight(config.SeerrURL, "/"),
-		key:  config.SeerrAPIKey,
+		base: strings.TrimRight(cfg().SeerrURL, "/"),
+		key:  cfg().SeerrAPIKey,
 		http: &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -132,9 +132,23 @@ func (s *seerrClient) Status(ctx context.Context) error {
 }
 
 func (s *seerrClient) Requests(ctx context.Context) ([]seerrRequest, error) {
-	var out []seerrRequest
-	err := s.do(ctx, http.MethodGet, "/api/v1/request?filter=approved&take=100", nil, &out)
-	return out, err
+	var all []seerrRequest
+	for skip := 0; skip < 2000; skip += 100 {
+		var page []seerrRequest
+		err := s.do(ctx, http.MethodGet,
+			fmt.Sprintf("/api/v1/request?filter=approved&take=100&skip=%d", skip), nil, &page)
+		if err != nil {
+			if skip == 0 {
+				return nil, err
+			}
+			break
+		}
+		all = append(all, page...)
+		if len(page) < 100 {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (s *seerrClient) Movie(ctx context.Context, id int64) (*seerrMovie, error) {
@@ -156,7 +170,7 @@ func (s *seerrClient) Season(ctx context.Context, id int64, season int) (*seerrS
 }
 
 func (s *seerrClient) RunJellyfinScan(ctx context.Context) error {
-	job := config.SeerrJellyfinJob
+	job := cfg().SeerrJellyfinJob
 	if job == "" {
 		return nil
 	}
@@ -190,6 +204,9 @@ func airDateAllowed(date string) bool {
 func (s *seerrClient) ingestRequest(ctx context.Context, req seerrRequest) (int, error) {
 	switch normalizeMediaType(req.Media.MediaType) {
 	case "movie":
+		if wantedExists("movie", req.Media.TmdbID, 0, 0) {
+			return 0, nil
+		}
 		m, err := s.Movie(ctx, req.Media.TmdbID)
 		if err != nil {
 			return 0, err
@@ -223,15 +240,24 @@ func (s *seerrClient) ingestRequest(ctx context.Context, req seerrRequest) (int,
 				seasonNums = append(seasonNums, rs.SeasonNumber)
 			}
 		}
+		expected := map[int]int{}
+		for _, sd := range tv.Seasons {
+			if sd.SeasonNumber > 0 && sd.EpisodeCount > 0 {
+				expected[sd.SeasonNumber] = sd.EpisodeCount
+			}
+		}
 		if len(seasonNums) == 0 {
-			for _, sd := range tv.Seasons {
-				if sd.SeasonNumber > 0 && sd.EpisodeCount > 0 {
-					seasonNums = append(seasonNums, sd.SeasonNumber)
-				}
+			for sn := range expected {
+				seasonNums = append(seasonNums, sn)
 			}
 		}
 		inserted := 0
 		for _, sn := range seasonNums {
+			// Skip seasons we have already fully stored: avoids one TMDB call
+			// per season on every 10-minute poll for a completed series.
+			if n := expected[sn]; n > 0 && countWantedSeason(req.Media.TmdbID, sn) >= n {
+				continue
+			}
 			season, err := s.Season(ctx, req.Media.TmdbID, sn)
 			if err != nil {
 				log.Printf("seerr: season %d of %q: %v", sn, tv.Name, err)

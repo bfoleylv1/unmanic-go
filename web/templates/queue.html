@@ -1,0 +1,63 @@
+{{define "queue"}}
+<section class="tab">
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>SABnzbd Downloads</h2>
+      <span class="muted small">live queue · SSE</span>
+    </div>
+    <div id="sab-queue" sse-swap="queue-update" hx-swap="innerHTML">
+      {{template "sab-queue-body" .}}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Transcode &amp; Move Pipeline</h2>
+      <span class="muted small">Queued → Encoding → FFprobe Verify → Atomic Move → Jellyfin Sync</span>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Title</th>
+            <th>Node</th>
+            <th>Source → Destination</th>
+            <th>Stage</th>
+            <th>Status</th>
+            <th class="num">Duration</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Jobs}}
+          <tr>
+            <td class="muted">{{.ID}}</td>
+            <td>
+              <span class="cell-title" onclick="openDrawer('/ui/drawer/job/{{.ID}}')">
+                {{.Title}}{{if or .Season .Episode}} <span class="faint">S{{printf "%02d" .Season}}E{{printf "%02d" .Episode}}</span>{{end}}
+              </span>
+            </td>
+            <td class="muted">{{.WorkerNode}}</td>
+            <td class="mono" style="font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              {{.SourcePath}} → {{.DestPath}}
+            </td>
+            <td class="muted">{{.Stage}}</td>
+            <td><span class="pill {{pillClass .Status}} {{if eq .Status "running"}}live{{end}}">{{statuslabel .Status}}</span></td>
+            <td class="num muted">{{dur .DurationSec}}</td>
+            <td class="row-actions">
+              {{if eq .Status "running"}}<button class="btn btn-sm btn-danger" onclick="cancelJob({{.ID}})">Cancel</button>{{end}}
+              <button class="btn btn-sm" onclick="openDrawer('/ui/drawer/job/{{.ID}}')">Inspect</button>
+            </td>
+          </tr>
+        {{else}}
+          <tr><td colspan="8"><div class="empty-state">No transcode jobs yet.</div></td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</section>
+{{end}}

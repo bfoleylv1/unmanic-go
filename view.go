@@ -27,10 +27,10 @@ func templateFuncs() template.FuncMap {
 			}
 			return t.Local().Format("Jan 2 15:04")
 		},
-		"ago":      fmtAgo,
-		"dur":      fmtDuration,
-		"pct":      func(f float64) string { return strconv.FormatFloat(f, 'f', 1, 64) },
-		"join":     strings.Join,
+		"ago":  fmtAgo,
+		"dur":  fmtDuration,
+		"pct":  func(f float64) string { return strconv.FormatFloat(f, 'f', 1, 64) },
+		"join": strings.Join,
 		"typelabel": func(m string) string {
 			if isTV(m) {
 				return "TV"
@@ -49,9 +49,23 @@ func templateFuncs() template.FuncMap {
 			}
 			return fmt.Sprintf("S%02dE%02d", w.Season, w.Episode)
 		},
-		"add": func(a, b int) int { return a + b },
-		"sub": func(a, b int) int { return a - b },
-		"lower": strings.ToLower,
+		"add":     func(a, b int) int { return a + b },
+		"sub":     func(a, b int64) int64 { return a - b },
+		"lower":   strings.ToLower,
+		"isTVPtr": func(m string) bool { return isTV(m) },
+		"pillClass": func(status string) string {
+			switch strings.ToLower(status) {
+			case "fulfilled", "done", "available", "completed", "ok":
+				return "green"
+			case "transcoding", "downloading", "running", "encoding", "dispatched":
+				return "sky"
+			case "wanted", "queued", "sent", "grabbed", "pending":
+				return "amber"
+			case "failed", "error", "missing", "cancelled":
+				return "red"
+			}
+			return "gray"
+		},
 		"slotTitle": slotTitle,
 		"slotPct":   slotPercent,
 		"json": func(v any) string {
@@ -210,19 +224,19 @@ func buildStats() statsView {
 	if src > 0 {
 		s.SavedPct = float64(saved) / float64(src) * 100
 	}
-	for _, n := range config.Nodes {
+	for _, n := range cfg().Nodes {
 		s.Max += maxInt(n.Workers, 0)
 	}
 	if s.Max == 0 {
-		s.Max = config.Workers
+		s.Max = cfg().Workers
 	}
 	if s.Active > s.Max {
 		s.Max = s.Active
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if q, err := newSab().Queue(ctx); err == nil {
+	if q, err := cachedSabQueue(ctx); err == nil {
 		s.SabQueued = len(q.Slots)
 		s.SabSpeed = q.Speed
 	}
@@ -239,7 +253,7 @@ func buildGroups(live []*LiveJob) []nodeGroup {
 	}
 	var groups []nodeGroup
 	seen := map[string]bool{}
-	for _, n := range config.Nodes {
+	for _, n := range cfg().Nodes {
 		seen[n.Name] = true
 		workers := byNode[n.Name]
 		sort.Slice(workers, func(i, j int) bool { return workers[i].ID < workers[j].ID })
@@ -254,7 +268,7 @@ func buildGroups(live []*LiveJob) []nodeGroup {
 			continue
 		}
 		sort.Slice(workers, func(i, j int) bool { return workers[i].ID < workers[j].ID })
-		max := maxInt(config.Workers, 1)
+		max := maxInt(cfg().Workers, 1)
 		for _, w := range workers {
 			w.Max = max
 		}
@@ -266,19 +280,19 @@ func buildGroups(live []*LiveJob) []nodeGroup {
 func buildSabView() sabView {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	q, err := newSab().Queue(ctx)
+	q, err := cachedSabQueue(ctx)
 	if err != nil {
 		return sabView{Err: err.Error()}
 	}
-	h, _ := newSab().History(ctx, 80)
+	h, _ := cachedSabHistory(ctx)
 	return sabView{Queue: q, History: h}
 }
 
 func buildPageData(tab, filter string) *pageData {
 	live := liveSnapshot()
 	d := &pageData{
-		Tab: tab, Filter: filter, Mode: config.Mode, NodeName: config.NodeName,
-		Config: config, Paused: config.Paused,
+		Tab: tab, Filter: filter, Mode: cfg().Mode, NodeName: cfg().NodeName,
+		Config: *cfg(), Paused: cfg().Paused,
 		Stats:  buildStats(),
 		Groups: buildGroups(live),
 	}
@@ -351,11 +365,15 @@ func startSSEBroadcaster(ctx context.Context) {
 				}
 			case <-statsT.C:
 				if hub.ClientCount() > 0 {
-					hub.Publish("stats-bar", renderString("stats-bar", &pageData{Stats: buildStats()}))
+					go func() {
+						hub.Publish("stats-bar", renderString("stats-bar", &pageData{Stats: buildStats()}))
+					}()
 				}
 			case <-queueT.C:
 				if hub.ClientCount() > 0 {
-					hub.Publish("queue-update", renderString("sab-queue-body", &pageData{Sab: buildSabView()}))
+					go func() {
+						hub.Publish("queue-update", renderString("sab-queue-body", &pageData{Sab: buildSabView()}))
+					}()
 				}
 			}
 		}

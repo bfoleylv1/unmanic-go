@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,8 +22,8 @@ type sabClient struct {
 
 func newSab() *sabClient {
 	return &sabClient{
-		base: strings.TrimRight(config.SabnzbdURL, "/"),
-		key:  config.SabnzbdAPIKey,
+		base: strings.TrimRight(cfg().SabnzbdURL, "/"),
+		key:  cfg().SabnzbdAPIKey,
 		http: &http.Client{Timeout: 20 * time.Second},
 	}
 }
@@ -182,4 +183,59 @@ func sabFailedStatus(status string) bool {
 func sabCompleteStatus(status string) bool {
 	ls := strings.ToLower(strings.TrimSpace(status))
 	return ls == "completed" || strings.HasPrefix(ls, "completed")
+}
+
+// ---------- short-lived cache for UI / SSE polling ----------
+
+// The dashboard, stats bar and queue tab poll SABnzbd on different timers.
+// A tiny shared cache collapses those calls so a slow or offline SABnzbd
+// cannot be hammered (or stall every subscriber) several times per second.
+type sabCacheEntry[T any] struct {
+	key string
+	at  time.Time
+	val T
+	err error
+}
+
+var (
+	sabQueueMu    sync.Mutex
+	sabQueueEntry sabCacheEntry[*sabQueue]
+	sabHistMu     sync.Mutex
+	sabHistEntry  sabCacheEntry[*sabHistory]
+)
+
+func sabCacheKey() string { return cfg().SabnzbdURL + "|" + cfg().SabnzbdAPIKey }
+
+// cachedSabQueue returns a queue snapshot at most ~3s old. Errors are cached
+// for 2s so a down server does not incur a timeout on every caller.
+func cachedSabQueue(ctx context.Context) (*sabQueue, error) {
+	key := sabCacheKey()
+	sabQueueMu.Lock()
+	defer sabQueueMu.Unlock()
+	ttl := 3 * time.Second
+	if sabQueueEntry.err != nil {
+		ttl = 2 * time.Second
+	}
+	if sabQueueEntry.key == key && time.Since(sabQueueEntry.at) < ttl {
+		return sabQueueEntry.val, sabQueueEntry.err
+	}
+	q, err := newSab().Queue(ctx)
+	sabQueueEntry = sabCacheEntry[*sabQueue]{key: key, at: time.Now(), val: q, err: err}
+	return q, err
+}
+
+func cachedSabHistory(ctx context.Context) (*sabHistory, error) {
+	key := sabCacheKey()
+	sabHistMu.Lock()
+	defer sabHistMu.Unlock()
+	ttl := 5 * time.Second
+	if sabHistEntry.err != nil {
+		ttl = 3 * time.Second
+	}
+	if sabHistEntry.key == key && time.Since(sabHistEntry.at) < ttl {
+		return sabHistEntry.val, sabHistEntry.err
+	}
+	h, err := newSab().History(ctx, 150)
+	sabHistEntry = sabCacheEntry[*sabHistory]{key: key, at: time.Now(), val: h, err: err}
+	return h, err
 }

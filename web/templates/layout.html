@@ -1,0 +1,96 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>unmanic-go · *arr</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/sse.js" defer></script>
+  <script src="/static/alpine.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app-shell" hx-ext="sse" sse-connect="/events">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="dot"></span> unmanic-go
+      <small>{{.Mode}}</small>
+    </div>
+    <nav class="nav">
+      <a hx-get="/ui/tab/dashboard" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true"
+         class="{{if eq .Tab "dashboard"}}active{{end}}">
+        <span class="ico">▤</span> Dashboard
+      </a>
+      <a hx-get="/ui/tab/wanted" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true"
+         class="{{if eq .Tab "wanted"}}active{{end}}">
+        <span class="ico">◎</span> Wanted
+        <span class="badge">{{.Stats.Wanted}}</span>
+      </a>
+      <a hx-get="/ui/tab/queue" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true"
+         class="{{if eq .Tab "queue"}}active{{end}}">
+        <span class="ico">⇩</span> Queue
+        <span class="badge">{{.Stats.Backlog}}</span>
+      </a>
+      <a hx-get="/ui/tab/history" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true"
+         class="{{if eq .Tab "history"}}active{{end}}">
+        <span class="ico">≡</span> History
+      </a>
+      <a hx-get="/ui/tab/settings" hx-target="#main-viewport" hx-swap="innerHTML" hx-push-url="true"
+         class="{{if eq .Tab "settings"}}active{{end}}">
+        <span class="ico">⚙</span> Settings
+      </a>
+    </nav>
+    <div class="sidebar-foot">
+      <div>Node: <b style="color:var(--text)">{{.NodeName}}</b></div>
+      <div class="pill {{if .Paused}}amber{{else}}green{{end}}">
+        {{if .Paused}}Paused{{else}}Running{{end}}
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="search-wrap">
+        <input type="search" name="query" placeholder="Quick search indexers…"
+               autocomplete="off"
+               hx-get="/ui/search" hx-trigger="keyup changed delay:300ms, search"
+               hx-target="#quick-results" hx-swap="innerHTML">
+        <div id="quick-results" class="quick-results"></div>
+      </div>
+
+      <div class="node-indicators">
+        {{range .Config.Nodes}}
+        <span class="node-chip" title="{{.URL}}">
+          <span class="beacon"></span> {{.Name}}
+        </span>
+        {{end}}
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn" onclick="syncNow()">Sync Seerr Now</button>
+        <button class="btn" onclick="searchAll()">Search All Wanted</button>
+        <button class="btn {{if .Paused}}btn-primary{{end}}" data-paused="{{.Paused}}"
+                onclick="togglePause(this)">
+          {{if .Paused}}Resume Workers{{else}}Pause Workers{{end}}
+        </button>
+      </div>
+    </header>
+
+    <main id="main-viewport" class="viewport">
+      {{if eq .Tab "dashboard"}}{{template "dashboard" .}}
+      {{else if eq .Tab "wanted"}}{{template "wanted" .}}
+      {{else if eq .Tab "queue"}}{{template "queue" .}}
+      {{else if eq .Tab "history"}}{{template "history" .}}
+      {{else if eq .Tab "settings"}}{{template "settings" .}}
+      {{end}}
+    </main>
+  </div>
+
+  <div id="detail-drawer" class="drawer"></div>
+  <div id="modal-root" class="modal-root" onclick="if(event.target===this)closeModal()"></div>
+</div>
+</body>
+</html>
+{{end}}

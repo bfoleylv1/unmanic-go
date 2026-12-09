@@ -1,0 +1,108 @@
+{{define "drawer-wanted"}}
+<div class="drawer-head">
+  <h3>{{.WantedItem.Title}}{{if .WantedItem.Year}} ({{.WantedItem.Year}}){{end}}</h3>
+  <button class="btn btn-sm close" onclick="closeDrawer()">✕</button>
+</div>
+<div class="drawer-body">
+  <div>
+    <span class="pill {{pillClass .WantedItem.Status}}">{{statuslabel .WantedItem.Status}}</span>
+    <span class="pill gray">{{typelabel .WantedItem.MediaType}}</span>
+    {{if isTVPtr .WantedItem.MediaType}}<span class="pill gray">S{{printf "%02d" .WantedItem.Season}}E{{printf "%02d" .WantedItem.Episode}}</span>{{end}}
+  </div>
+
+  <dl class="meta-grid">
+    <dt>TVDB</dt><dd>{{.WantedItem.TvdbID}}</dd>
+    <dt>TMDB</dt><dd>{{.WantedItem.TmdbID}}</dd>
+    <dt>IMDB</dt><dd>{{if .WantedItem.ImdbID}}{{.WantedItem.ImdbID}}{{else}}—{{end}}</dd>
+    <dt>Episode Title</dt><dd>{{if .WantedItem.EpisodeTitle}}{{.WantedItem.EpisodeTitle}}{{else}}—{{end}}</dd>
+    <dt>Air Date</dt><dd>{{if .WantedItem.AirDate}}{{.WantedItem.AirDate}}{{else}}—{{end}}</dd>
+    <dt>Seerr Request</dt><dd>{{.WantedItem.SeerrRequestID}}</dd>
+    <dt>Retries</dt><dd>{{.WantedItem.RetryCount}}</dd>
+    <dt>Next Search</dt><dd>{{ts .WantedItem.NextSearchAt}}</dd>
+    <dt>Created</dt><dd>{{ts .WantedItem.CreatedAt}}</dd>
+    <dt>Updated</dt><dd>{{ts .WantedItem.UpdatedAt}}</dd>
+  </dl>
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn btn-sm" onclick="wantedAction({{.WantedItem.ID}}, 'search');closeDrawer()">Auto Search</button>
+    <button class="btn btn-sm" onclick="openModal('/ui/modal/releases/{{.WantedItem.ID}}')">Release Picker</button>
+    <button class="btn btn-sm" onclick="wantedAction({{.WantedItem.ID}}, 'fulfill');closeDrawer()">Mark Fulfilled</button>
+    <button class="btn btn-sm" onclick="wantedAction({{.WantedItem.ID}}, 'retry')">Reset</button>
+  </div>
+
+  <div>
+    <div class="section-title">Grab History</div>
+    {{range .DrawerGrabs}}
+      <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div class="mono small" style="word-break:break-all">{{.ReleaseTitle}}</div>
+        <div class="faint small">{{.Indexer}} · {{bytes .SizeBytes}} · <span class="pill {{pillClass .Status}}">{{statuslabel .Status}}</span> · {{ago .UpdatedAt}}</div>
+      </div>
+    {{else}}
+      <div class="faint small" style="padding:8px 0">No grabs yet.</div>
+    {{end}}
+  </div>
+
+  <div>
+    <div class="section-title">Transcode Jobs</div>
+    {{range .Jobs}}
+      <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div class="small">
+          <span class="pill {{pillClass .Status}}">{{statuslabel .Status}}</span>
+          <span class="faint">#{{.ID}} · {{.WorkerNode}} · {{dur .DurationSec}}</span>
+        </div>
+        <div class="mono faint small" style="font-size:11px;word-break:break-all">{{.SourcePath}} → {{.DestPath}}</div>
+        {{if .ErrorMsg}}<div class="small" style="color:#fca5a5">{{.ErrorMsg}}</div>{{end}}
+      </div>
+    {{else}}
+      <div class="faint small" style="padding:8px 0">No jobs yet.</div>
+    {{end}}
+  </div>
+</div>
+{{end}}
+
+{{define "drawer-job"}}
+<div class="drawer-head">
+  <h3>Job #{{.DrawerJob.ID}} — {{.DrawerJob.Title}}</h3>
+  <button class="btn btn-sm close" onclick="closeDrawer()">✕</button>
+</div>
+<div class="drawer-body">
+  <div>
+    <span class="pill {{pillClass .DrawerJob.Status}}">{{statuslabel .DrawerJob.Status}}</span>
+    <span class="pill gray">{{.DrawerJob.Stage}}</span>
+    <span class="pill gray">{{.DrawerJob.WorkerNode}}</span>
+  </div>
+
+  <dl class="meta-grid">
+    <dt>Media</dt><dd>{{if isTVPtr .DrawerJob.MediaType}}TV{{else}}Movie{{end}}{{if or .DrawerJob.Season .DrawerJob.Episode}} S{{printf "%02d" .DrawerJob.Season}}E{{printf "%02d" .DrawerJob.Episode}}{{end}}</dd>
+    <dt>Source</dt><dd class="mono small">{{.DrawerJob.SourcePath}}</dd>
+    <dt>Destination</dt><dd class="mono small">{{.DrawerJob.DestPath}}</dd>
+    <dt>Source Size</dt><dd>{{bytes .DrawerJob.SourceBytes}}</dd>
+    <dt>Output Size</dt><dd>{{bytes .DrawerJob.OutputBytes}}</dd>
+    <dt>Saved</dt><dd>{{if .DrawerJob.SourceBytes}}{{pct (savedPct .DrawerJob)}}%{{else}}—{{end}}</dd>
+    <dt>Encode Time</dt><dd>{{dur .DrawerJob.DurationSec}}</dd>
+    <dt>Started</dt><dd>{{if .DrawerJob.StartedAt}}{{ts .DrawerJob.StartedAt}}{{else}}—{{end}}</dd>
+    <dt>Finished</dt><dd>{{if .DrawerJob.FinishedAt}}{{ts .DrawerJob.FinishedAt}}{{else}}—{{end}}</dd>
+  </dl>
+
+  {{if .DrawerJob.ErrorMsg}}
+  <div>
+    <div class="section-title" style="color:#fca5a5">Error</div>
+    <div class="log-tail">{{.DrawerJob.ErrorMsg}}</div>
+  </div>
+  {{end}}
+
+  <div>
+    <div class="section-title">FFmpeg Log Tail</div>
+    {{if .DrawerLogs}}
+      <div class="log-tail">{{range .DrawerLogs}}{{.}}
+{{end}}</div>
+    {{else}}
+      <div class="faint small">No live log captured (job not running here).</div>
+    {{end}}
+  </div>
+
+  {{if or (eq .DrawerJob.Status "running") (eq .DrawerJob.Status "queued")}}
+  <button class="btn btn-danger" onclick="cancelJob({{.DrawerJob.ID}});closeDrawer()">Cancel Job</button>
+  {{end}}
+</div>
+{{end}}

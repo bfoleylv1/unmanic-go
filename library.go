@@ -33,11 +33,11 @@ func sanitizeName(s string) string {
 
 // computeDest renders the canonical library path for a wanted item.
 func computeDest(w *WantedItem) string {
-	tmpl := config.MoviePathTemplate
-	root := config.MoviesDir
+	tmpl := cfg().MoviePathTemplate
+	root := cfg().MoviesDir
 	if isTV(w.MediaType) {
-		tmpl = config.TVPathTemplate
-		root = config.TVDir
+		tmpl = cfg().TVPathTemplate
+		root = cfg().TVDir
 	}
 	rel := renderPathTemplate(tmpl, w)
 	rel = strings.TrimSuffix(rel, ".mp4")
@@ -105,7 +105,7 @@ func findVideoFile(path string) (string, error) {
 // pruneEmptyDirs removes empty staging folders after a successful move. It is
 // deliberately bounded and never touches anything outside the staging root.
 func pruneEmptyDirs(dir string) {
-	stop := filepath.Clean(config.StagingDir)
+	stop := filepath.Clean(cfg().StagingDir)
 	if stop == "" {
 		return
 	}

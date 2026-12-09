@@ -14,37 +14,40 @@ import (
 )
 
 var (
-	searchTrigger = make(chan struct{}, 1)
-	syncTrigger   = make(chan struct{}, 1)
-	searchMu      sync.Mutex
+	searchTrigger  = make(chan struct{}, 1)
+	syncTrigger    = make(chan struct{}, 1)
+	refreshTrigger = make(chan struct{}, 1)
+	searchMu       sync.Mutex
 )
 
 func startOrchestrator(ctx context.Context) {
 	requeueLocalStuckJobs()
-	addActivity("system", "info", fmt.Sprintf("Orchestrator started on node %s", config.NodeName), 0)
+	addActivity("system", "info", fmt.Sprintf("Orchestrator started on node %s", cfg().NodeName), 0)
 	go seerrLoop(ctx)
 	go searchLoop(ctx)
 	go monitorLoop(ctx)
 	go dispatchLoop(ctx)
 	go watchdogLoop(ctx)
+	go refreshLoop(ctx)
 	startSSEBroadcaster(ctx)
 }
 
 // ---------- loops ----------
 
+// These loops re-read their interval from the live config on every pass, so
+// schedule changes from the Settings UI take effect without a restart.
+
 func seerrLoop(ctx context.Context) {
 	syncSeerr(ctx)
-	minutes := config.SeerrPollMinutes
-	if minutes < 1 {
-		minutes = 10
-	}
-	t := time.NewTicker(time.Duration(minutes) * time.Minute)
-	defer t.Stop()
 	for {
+		minutes := cfg().SeerrPollMinutes
+		if minutes < 1 {
+			minutes = 10
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(time.Duration(minutes) * time.Minute):
 			syncSeerr(ctx)
 		case <-syncTrigger:
 			syncSeerr(ctx)
@@ -53,7 +56,7 @@ func seerrLoop(ctx context.Context) {
 }
 
 func syncSeerr(ctx context.Context) {
-	if config.SeerrURL == "" || config.SeerrAPIKey == "" {
+	if cfg().SeerrURL == "" || cfg().SeerrAPIKey == "" {
 		return
 	}
 	reqs, err := newSeerr().Requests(ctx)
@@ -79,17 +82,15 @@ func syncSeerr(ctx context.Context) {
 }
 
 func searchLoop(ctx context.Context) {
-	interval := config.SearchIntervalSec
-	if interval < 10 {
-		interval = 60
-	}
-	t := time.NewTicker(time.Duration(interval) * time.Second)
-	defer t.Stop()
 	for {
+		interval := cfg().SearchIntervalSec
+		if interval < 10 {
+			interval = 60
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(time.Duration(interval) * time.Second):
 			searchOnce(ctx)
 		case <-searchTrigger:
 			searchOnce(ctx)
@@ -98,7 +99,7 @@ func searchLoop(ctx context.Context) {
 }
 
 func searchOnce(ctx context.Context) {
-	if config.Paused || config.ProwlarrURL == "" {
+	if cfg().Paused || cfg().ProwlarrURL == "" {
 		return
 	}
 	if !searchMu.TryLock() {
@@ -115,47 +116,59 @@ func searchOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := grabWanted(ctx, w); err != nil {
-			if err == errNoRelease {
-				log.Printf("search: no acceptable release yet for %s", wantedLabel(w))
-			} else {
-				log.Printf("search: %s: %v", wantedLabel(w), err)
-			}
+		err := grabWanted(ctx, w)
+		if err == nil {
+			continue
+		}
+		if err == errNoRelease {
+			log.Printf("search: no acceptable release yet for %s", wantedLabel(w))
 			bumpRetry(w)
 			continue
 		}
+		// Anything else is an infrastructure problem (indexer/database/network),
+		// not evidence the release does not exist. Snooze briefly without
+		// consuming the retry budget, and stop this pass so a down Prowlarr is
+		// not hit once per wanted item.
+		log.Printf("search: %s: %v", wantedLabel(w), err)
+		snoozeWanted(w.ID, 5*time.Minute)
+		break
 	}
 }
 
+// snoozeWanted pushes the next search out without touching retry_count, used
+// for transient errors so the retry budget is only spent on real misses.
+func snoozeWanted(id int64, d time.Duration) {
+	db.Exec(`UPDATE wanted_items SET next_search_at=?, updated_at=? WHERE id=?`,
+		time.Now().Add(d), time.Now(), id)
+}
+
 func monitorLoop(ctx context.Context) {
-	interval := config.MonitorIntervalSec
-	if interval < 5 {
-		interval = 15
-	}
-	t := time.NewTicker(time.Duration(interval) * time.Second)
-	defer t.Stop()
 	for {
+		interval := cfg().MonitorIntervalSec
+		if interval < 5 {
+			interval = 15
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(time.Duration(interval) * time.Second):
 			monitorOnce(ctx)
 		}
 	}
 }
 
 type pendingGrab struct {
-	WantedID    int64
-	MediaType   string
-	Title       string
-	Year        int
-	Season      int
-	Episode     int
+	WantedID     int64
+	MediaType    string
+	Title        string
+	Year         int
+	Season       int
+	Episode      int
 	EpisodeTitle string
-	Status      string
-	RetryCount  int
-	GUID        string
-	NzoID       string
+	Status       string
+	RetryCount   int
+	GUID         string
+	NzoID        string
 }
 
 func monitorOnce(ctx context.Context) {
@@ -291,31 +304,63 @@ func dispatchLoop(ctx context.Context) {
 }
 
 func dispatchOnce(ctx context.Context) {
-	if config.Paused {
+	if cfg().Paused {
 		return
 	}
 	jobs, err := queuedJobs(20)
 	if err != nil {
 		return
 	}
+	maxLocal := maxInt(cfg().Workers, 1)
+	localLaunched := 0
 	for _, j := range jobs {
 		node := findNode(j.WorkerNode)
 		if nodeIsLocal(node) {
-			if liveCount() >= maxInt(config.Workers, 1) {
+			if liveCount()+localLaunched >= maxLocal {
 				continue
 			}
+			localLaunched++
 			go runLocalJob(ctx, j)
 			continue
 		}
 		if err := dispatchRemote(ctx, j, node); err != nil {
+			// Fall back to a local node for this media type (e.g. inspiron-qsv)
+			// rather than leaving the job stuck retrying an unreachable host.
+			if fb := localFallbackNode(j.MediaType, node.Name); fb != "" {
+				db.Exec(`UPDATE transcode_jobs SET worker_node=?, error_msg=? WHERE id=? AND status='queued'`,
+					fb, "failed over from "+node.Name+": "+err.Error(), j.ID)
+				addActivity("system", "warn", "Node "+node.Name+" unreachable — failing job #"+
+					fmt.Sprint(j.ID)+" over to "+fb, j.WantedID)
+				log.Printf("dispatch: job %d -> %s failed (%v); failover to %s", j.ID, node.Name, err, fb)
+				continue
+			}
 			db.Exec(`UPDATE transcode_jobs SET error_msg=? WHERE id=? AND status='queued'`, "dispatch: "+err.Error(), j.ID)
 			log.Printf("dispatch: job %d -> %s: %v", j.ID, node.Name, err)
 		}
 	}
 }
 
+// localFallbackNode returns the name of a node that can run the given media
+// type locally (empty URL) and is not the node that just failed.
+func localFallbackNode(mediaType, failedName string) string {
+	for _, n := range cfg().Nodes {
+		if n.Name == failedName || n.URL != "" {
+			continue
+		}
+		for _, t := range n.MediaTypes {
+			if strings.EqualFold(t, mediaType) {
+				return n.Name
+			}
+		}
+	}
+	if !strings.EqualFold(cfg().NodeName, failedName) {
+		return cfg().NodeName
+	}
+	return ""
+}
+
 func watchdogLoop(ctx context.Context) {
-	t := time.NewTicker(10 * time.Minute)
+	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
 		select {
@@ -323,6 +368,7 @@ func watchdogLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			watchdogStuckRemoteJobs()
+			pruneActivity(2000)
 		}
 	}
 }
@@ -331,7 +377,6 @@ func watchdogLoop(ctx context.Context) {
 
 func runLocalJob(ctx context.Context, j *TranscodeJob) {
 	markJobRunning(j.ID)
-	label := mediaLabel(j)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -340,17 +385,24 @@ func runLocalJob(ctx context.Context, j *TranscodeJob) {
 		ep = fmt.Sprintf("S%02dE%02d", j.Season, j.Episode)
 	}
 	liveSet(&LiveJob{
-		ID: j.ID, WantedID: j.WantedID, MediaType: j.MediaType, Node: config.NodeName,
+		ID: j.ID, WantedID: j.WantedID, MediaType: j.MediaType, Node: cfg().NodeName,
 		Title: j.Title, Episode: ep, Source: j.SourcePath, Dest: j.DestPath,
 		Stage: "encoding", StartedAt: time.Now(), cancel: cancel,
 	})
 
 	srcBytes := fileSize(j.SourcePath)
+	// SABnzbd stores completed downloads as a folder; resolve the actual video
+	// file first so source_bytes is accurate (the folder reports size 0).
+	srcForJob := j.SourcePath
+	if v, err := findVideoFile(j.SourcePath); err == nil {
+		srcForJob = v
+		srcBytes = fileSize(v)
+	}
 	start := time.Now()
 	lastStage := "encoding"
 	err := executeTranscode(runCtx, &JobPayload{
 		ID: j.ID, WantedID: j.WantedID, MediaType: j.MediaType,
-		SourcePath: j.SourcePath, DestPath: j.DestPath, WorkerNode: config.NodeName,
+		SourcePath: srcForJob, DestPath: j.DestPath, WorkerNode: cfg().NodeName,
 	}, func(pr TranscodeProgress) {
 		if pr.Stage != "" && pr.Stage != lastStage {
 			lastStage = pr.Stage
@@ -393,6 +445,12 @@ func applyJobResult(jobID int64, res jobResult) {
 		liveRemove(jobID)
 		return
 	}
+	// Guard against duplicate worker callbacks: only a job that is still
+	// active may transition to a terminal state.
+	if job.Status == "done" || job.Status == "error" {
+		liveRemove(jobID)
+		return
+	}
 	label := mediaLabel(job)
 	if res.Error == "" {
 		finishJob(jobID, "done", "done", "", res.SourceBytes, res.OutputBytes, res.DurationSec)
@@ -424,13 +482,13 @@ type jobResult struct {
 }
 
 type progressPayload struct {
-	ID      int64   `json:"id"`
-	Stage   string  `json:"stage"`
-	Percent float64 `json:"percent"`
-	FPS     float64 `json:"fps"`
-	Speed   float64 `json:"speed"`
-	Bitrate string  `json:"bitrate"`
-	ETA     string  `json:"eta"`
+	ID      int64    `json:"id"`
+	Stage   string   `json:"stage"`
+	Percent float64  `json:"percent"`
+	FPS     float64  `json:"fps"`
+	Speed   float64  `json:"speed"`
+	Bitrate string   `json:"bitrate"`
+	ETA     string   `json:"eta"`
 	Logs    []string `json:"logs"`
 }
 
@@ -497,31 +555,61 @@ func nodeToken(n WorkerNode) string {
 	if n.Token != "" {
 		return n.Token
 	}
-	return config.WorkerToken
+	return cfg().WorkerToken
 }
 
+// triggerRefreshes asks the refresh loop to notify Jellyfin/Seerr. It is
+// non-blocking; bursts (e.g. a season pack) are coalesced by refreshLoop.
 func triggerRefreshes() {
-	if config.JellyfinURL != "" && config.JellyfinToken != "" {
-		go func() {
-			req, err := http.NewRequest(http.MethodPost, strings.TrimRight(config.JellyfinURL, "/")+"/Library/Refresh", nil)
-			if err != nil {
+	select {
+	case refreshTrigger <- struct{}{}:
+	default:
+	}
+}
+
+// refreshLoop coalesces refresh requests for 20s so a batch of episodes only
+// triggers one Jellyfin scan and one Seerr availability job.
+func refreshLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refreshTrigger:
+		}
+		timer := time.NewTimer(20 * time.Second)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
 				return
+			case <-refreshTrigger:
+				// keep coalescing
+			case <-timer.C:
+				break wait
 			}
-			req.Header.Set("X-Emby-Token", config.JellyfinToken)
+		}
+		doRefreshes()
+	}
+}
+
+func doRefreshes() {
+	if cfg().JellyfinURL != "" && cfg().JellyfinToken != "" {
+		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(cfg().JellyfinURL, "/")+"/Library/Refresh", nil)
+		if err == nil {
+			req.Header.Set("X-Emby-Token", cfg().JellyfinToken)
 			if resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req); err == nil {
 				resp.Body.Close()
 				addActivity("sync", "info", "Jellyfin library refresh triggered", 0)
 			}
-		}()
+		}
 	}
-	if config.SeerrURL != "" && config.SeerrJellyfinJob != "" {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := newSeerr().RunJellyfinScan(ctx); err == nil {
-				addActivity("sync", "info", "Seerr availability scan triggered", 0)
-			}
-		}()
+	if cfg().SeerrURL != "" && cfg().SeerrJellyfinJob != "" {
+		rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := newSeerr().RunJellyfinScan(rctx); err == nil {
+			addActivity("sync", "info", "Seerr availability scan triggered", 0)
+		}
 	}
 }
 

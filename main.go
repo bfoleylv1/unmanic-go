@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	webui "unmanic-go/web"
+	sseweb "unmanic-go/internal/web"
 )
 
 var (
-	hub    = webui.NewHub()
+	hub    = sseweb.NewHub()
 	logBuf = newLogRing(500)
 )
 
@@ -37,8 +37,9 @@ func main() {
 	loadConfig()
 	applyEnvOverrides()
 	if *addr != "" {
-		config.ListenAddr = *addr
+		updateConfig(func(c *Config) { c.ListenAddr = *addr })
 	}
+	updateConfig(validateConfig)
 	if _, err := db.Exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('config','{}')"); err == nil {
 		_ = saveConfig()
 	}
@@ -46,7 +47,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	switch config.Mode {
+	switch cfg().Mode {
 	case "worker":
 		startWorker(ctx)
 	default:
@@ -54,7 +55,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              config.ListenAddr,
+		Addr:              cfg().ListenAddr,
 		Handler:           routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -66,7 +67,7 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("mode=%s node=%s listening on %s", config.Mode, config.NodeName, config.ListenAddr)
+	log.Printf("mode=%s node=%s listening on %s", cfg().Mode, cfg().NodeName, cfg().ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("listen: %v", err)
 	}

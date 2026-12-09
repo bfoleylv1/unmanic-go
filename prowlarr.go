@@ -18,7 +18,7 @@ import (
 var errNoRelease = errors.New("no acceptable release found")
 
 func prowlarrClient() *prowlarr.Prowlarr {
-	return prowlarr.New(starr.New(config.ProwlarrAPIKey, config.ProwlarrURL, 30*time.Second))
+	return prowlarr.New(starr.New(cfg().ProwlarrAPIKey, cfg().ProwlarrURL, 30*time.Second))
 }
 
 func searchCategories(mediaType string) []int64 {
@@ -44,18 +44,18 @@ func buildQueries(w *WantedItem) []string {
 
 // releaseCandidate is one Prowlarr result plus our evaluation of it.
 type releaseCandidate struct {
-	GUID         string `json:"guid"`
-	Title        string `json:"title"`
-	Indexer      string `json:"indexer"`
-	IndexerID    int64  `json:"indexer_id"`
-	Size         int64  `json:"size"`
-	AgeMinutes   float64 `json:"age_minutes"`
-	Protocol     string `json:"protocol"`
-	DownloadURL  string `json:"download_url"`
-	InfoHash     string `json:"info_hash"`
-	Score        int    `json:"score"`
-	Reject       string `json:"reject"`
-	Parsed       *ptn.TorrentInfo `json:"parsed,omitempty"`
+	GUID        string           `json:"guid"`
+	Title       string           `json:"title"`
+	Indexer     string           `json:"indexer"`
+	IndexerID   int64            `json:"indexer_id"`
+	Size        int64            `json:"size"`
+	AgeMinutes  float64          `json:"age_minutes"`
+	Protocol    string           `json:"protocol"`
+	DownloadURL string           `json:"download_url"`
+	InfoHash    string           `json:"info_hash"`
+	Score       int              `json:"score"`
+	Reject      string           `json:"reject"`
+	Parsed      *ptn.TorrentInfo `json:"parsed,omitempty"`
 }
 
 // searchCandidates queries Prowlarr (ID-friendly text queries first) and
@@ -82,8 +82,8 @@ func searchCandidates(ctx context.Context, w *WantedItem) ([]*releaseCandidate, 
 				raw = append(raw, r)
 			}
 		}
-		if config.RateLimitSec > 0 {
-			time.Sleep(time.Duration(config.RateLimitSec) * time.Second)
+		if cfg().RateLimitSec > 0 {
+			time.Sleep(time.Duration(cfg().RateLimitSec) * time.Second)
 		}
 	}
 
@@ -140,9 +140,9 @@ func evaluateRelease(w *WantedItem, r *prowlarr.Search, grabbed map[string]bool)
 		return 0, "no download URL", nil
 	}
 
-	maxGB := config.MaxReleaseGB
+	maxGB := cfg().MaxReleaseGB
 	if isTV(w.MediaType) {
-		maxGB = config.MaxEpisodeGB
+		maxGB = cfg().MaxEpisodeGB
 	}
 	if maxGB > 0 && float64(r.Size) > maxGB*1e9 {
 		return 0, fmt.Sprintf("too large (%.1f GB)", float64(r.Size)/1e9), nil
@@ -208,7 +208,7 @@ func evaluateRelease(w *WantedItem, r *prowlarr.Search, grabbed map[string]bool)
 	if r.Size > 10<<30 {
 		score -= 5
 	}
-	if config.RequireEnglish && !hasEnglishTag(lower) {
+	if cfg().RequireEnglish && !hasEnglishTag(lower) {
 		// Not fatal: many releases rely on the "English" scene default. Keep
 		// the release but rank it below tagged English releases.
 		score -= 4
@@ -217,8 +217,8 @@ func evaluateRelease(w *WantedItem, r *prowlarr.Search, grabbed map[string]bool)
 }
 
 func blockedTags() []string {
-	if len(config.BlockedTags) > 0 {
-		return config.BlockedTags
+	if len(cfg().BlockedTags) > 0 {
+		return cfg().BlockedTags
 	}
 	return []string{"CAM", "HDCAM", "TS", "HDTS", "TC", "TELESYNC", "SCR", "SCREENER", "DVDSCR", "HC", "HARDCODED", "KORSUB", "PASSWORDED", "NUKED"}
 }
@@ -326,9 +326,9 @@ func grabWanted(ctx context.Context, w *WantedItem) error {
 }
 
 func grabCandidate(ctx context.Context, w *WantedItem, c *releaseCandidate) error {
-	category := config.SabnzbdMoviesCategory
+	category := cfg().SabnzbdMoviesCategory
 	if isTV(w.MediaType) {
-		category = config.SabnzbdTVCategory
+		category = cfg().SabnzbdTVCategory
 	}
 	sab := newSab()
 	nzo, err := sab.AddURL(ctx, c.DownloadURL, category, c.Title)

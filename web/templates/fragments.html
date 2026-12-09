@@ -1,0 +1,128 @@
+{{define "stats-bar"}}
+<div class="stats-bar">
+  <div class="kpi accent">
+    <div class="kpi-label">Active Transcodes</div>
+    <div class="kpi-value">{{.Stats.Active}}<span class="faint" style="font-size:16px">/{{.Stats.Max}}</span></div>
+    <div class="kpi-sub">across all nodes</div>
+  </div>
+  <div class="kpi amber">
+    <div class="kpi-label">Pipeline Backlog</div>
+    <div class="kpi-value">{{.Stats.Backlog}}</div>
+    <div class="kpi-sub">{{.Stats.Wanted}} wanted · {{.Stats.Grabbed}} grabbed</div>
+  </div>
+  <div class="kpi green">
+    <div class="kpi-label">Storage Reclaimed</div>
+    <div class="kpi-value">{{bytes .Stats.SavedBytes}}</div>
+    <div class="kpi-sub">{{pct .Stats.SavedPct}}% saved of {{bytes .Stats.TotalSource}}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Completed · 24h</div>
+    <div class="kpi-value">{{.Stats.Done24h}}</div>
+    <div class="kpi-sub">SAB queue: {{.Stats.SabQueued}}{{if .Stats.SabSpeed}} · {{.Stats.SabSpeed}}{{end}}</div>
+  </div>
+</div>
+{{end}}
+
+{{define "workers-grid"}}
+{{if .Groups}}
+  {{range .Groups}}
+  <div class="node-group">
+    <div class="node-group-head">
+      <span class="beacon" style="width:7px;height:7px;border-radius:50%;background:{{if .Online}}var(--green){{else}}var(--red){{end}}"></span>
+      <span class="name">{{.Name}}</span>
+      <span class="count muted">{{len .Workers}} / {{.Max}} workers</span>
+    </div>
+    {{if .Workers}}
+      {{range .Workers}}{{template "worker-card" .}}{{end}}
+    {{else}}
+      <div class="empty-state">Idle — waiting for jobs</div>
+    {{end}}
+  </div>
+  {{end}}
+{{else}}
+  <div class="empty-state">No nodes configured.</div>
+{{end}}
+{{end}}
+
+{{define "worker-card"}}
+<div class="worker-card">
+  <div class="worker-top">
+    <span class="worker-title">
+      {{if isTVPtr .MediaType}}<span class="pill gray">TV</span>{{else}}<span class="pill gray">MOVIE</span>{{end}}
+      {{.Title}}{{if .Episode}}<span class="ep">{{.Episode}}</span>{{end}}
+    </span>
+    <span class="badge-codec">720p · H.264 · AAC · MP4</span>
+    <button class="btn btn-sm" onclick="openDrawer('/ui/drawer/job/{{.ID}}')">Logs</button>
+    <button class="btn btn-sm btn-danger" onclick="cancelJob({{.ID}})">Cancel</button>
+  </div>
+
+  <div class="progress {{if eq .Stage "encoding"}}pulse{{end}}">
+    <span style="width:{{pct .Percent}}%"></span>
+  </div>
+
+  <div class="worker-stats">
+    <div class="ws">Stage <b>{{.Stage}}</b></div>
+    <div class="ws">Progress <b>{{pct .Percent}}%</b></div>
+    <div class="ws">Speed <b>{{printf "%.2f" .Speed}}x</b></div>
+    <div class="ws">FPS <b>{{printf "%.0f" .FPS}}</b></div>
+    <div class="ws">ETA <b>{{if .ETA}}{{.ETA}}{{else}}—{{end}}</b></div>
+  </div>
+  <div class="worker-source mono">{{.Source}} → {{.Dest}}</div>
+  <div class="kv-row">
+    <span>Bitrate <b>{{if .Bitrate}}{{.Bitrate}}{{else}}—{{end}}</b></span>
+    <span>Started <b>{{ago .StartedAt}}</b></span>
+    {{if .Remote}}<span class="pill sky">remote</span>{{else}}<span class="pill green">local</span>{{end}}
+  </div>
+</div>
+{{end}}
+
+{{define "activity-item"}}
+<li class="activity-item level-{{.Level}}">
+  <span class="kind">{{.Kind}}</span>
+  <span class="msg">{{.Message}}</span>
+  <span class="when" title="{{ts .CreatedAt}}">{{ago .CreatedAt}}</span>
+</li>
+{{end}}
+
+{{define "sab-queue-body"}}
+{{if .Sab.Err}}
+  <div class="empty-state">SABnzbd unavailable: {{.Sab.Err}}</div>
+{{else if and .Sab.Queue .Sab.Queue.Slots}}
+  <div class="table-wrap">
+    <table class="grid">
+      <thead><tr>
+        <th>Title</th><th>Status</th><th>Category</th><th class="num">Size</th>
+        <th>Progress</th><th>ETA</th><th></th>
+      </tr></thead>
+      <tbody>
+      {{range .Sab.Queue.Slots}}
+        <tr>
+          <td class="mono" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{slotTitle .}}</td>
+          <td><span class="pill sky">{{.Status}}</span></td>
+          <td class="muted">{{.Category}}</td>
+          <td class="num">{{printf "%.1f" .MB}} MB</td>
+          <td style="min-width:120px">
+            <div class="progress"><span style="width:{{slotPct .}}%"></span></div>
+          </td>
+          <td class="muted">{{if .TimeLeft}}{{.TimeLeft}}{{else}}—{{end}}</td>
+          <td class="row-actions">
+            <button class="btn btn-sm btn-danger" onclick="blacklistNzo('{{.NzoID}}')">Cancel &amp; Blacklist</button>
+          </td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+{{else}}
+  <div class="empty-state">SABnzbd queue is empty.</div>
+{{end}}
+{{end}}
+
+{{define "quick-results"}}
+{{range .}}
+<div class="quick-item">
+  <div class="q-title mono">{{.Title}}</div>
+  <div class="q-meta">{{.Indexer}} · {{bytes .Size}} · {{.Age}} old</div>
+</div>
+{{end}}
+{{end}}

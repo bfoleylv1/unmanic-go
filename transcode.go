@@ -28,17 +28,27 @@ type TranscodeProgress struct {
 }
 
 func ffmpegBin() string {
-	if config.FFmpegPath != "" {
-		return config.FFmpegPath
-	}
-	return "ffmpeg"
+	return resolveBin(cfg().FFmpegPath, "ffmpeg")
 }
 
 func ffprobeBin() string {
-	if config.FFprobePath != "" {
-		return config.FFprobePath
+	return resolveBin(cfg().FFprobePath, "ffprobe")
+}
+
+// resolveBin honours a configured binary path but falls back to PATH when it
+// is missing, so moving the service or installing ffmpeg system-wide does not
+// break every transcode with "no such file or directory".
+func resolveBin(configured, fallback string) string {
+	if configured == "" {
+		return fallback
 	}
-	return "ffprobe"
+	if _, err := os.Stat(configured); err == nil {
+		return configured
+	}
+	if p, err := exec.LookPath(fallback); err == nil {
+		return p
+	}
+	return configured
 }
 
 func probeDuration(path string) (float64, error) {
@@ -111,7 +121,7 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 	}
 	report(TranscodeProgress{Stage: "probing"})
 
-	if config.PreferEnglishAudio && !hasEnglishAudio(src) {
+	if cfg().PreferEnglishAudio && !hasEnglishAudio(src) {
 		return errors.New("no English audio track")
 	}
 
@@ -122,18 +132,50 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 	os.Remove(tmp)
 	defer os.Remove(tmp)
 
-	run := func(in, out, codec string, crf int, extra ...string) error {
+	// Prefer the English audio track when the config asks for it and one
+	// exists; otherwise take the first track. Using a language selector with
+	// no matching stream would silently produce an audio-less file.
+	audioMap := "0:a:0?"
+	if cfg().PreferEnglishAudio && hasEnglishAudio(src) {
+		audioMap = "0:a:m:language:eng?"
+	}
+	height := cfg().VideoHeight
+	if height <= 0 {
+		height = 720
+	}
+	crf := cfg().VideoCRF
+	if crf < 0 || crf > 51 {
+		crf = 23
+	}
+	preset := cfg().VideoPreset
+	if preset == "" {
+		preset = "fast"
+	}
+	bitrate := cfg().AudioBitrate
+	if bitrate == "" {
+		bitrate = "192k"
+	}
+	boost := cfg().VolumeBoost
+	if boost <= 0 {
+		boost = 1.0
+	}
+	audioFilter := fmt.Sprintf("volume=%.2f,alimiter=limit=0.95", boost)
+
+	run := func(in, out, codec, encPreset string, encCRF int, extra ...string) error {
 		args := []string{
 			"-hide_banner", "-y", "-err_detect", "ignore_err",
 			"-i", in,
-			"-map", "0:v:0", "-c:v", codec,
-			"-preset", config.VideoPreset,
-			"-crf", strconv.Itoa(crf),
-			"-vf", fmt.Sprintf("scale=-2:%d", config.VideoHeight),
-			"-map", "0:a:m:language:eng?",
-			"-c:a", "aac", "-b:a", config.AudioBitrate,
-			"-af", fmt.Sprintf("volume=%.2f", config.VolumeBoost),
-			"-ac", "2", "-sn",
+			"-map", "0:v:0",
+			"-c:v", codec,
+			"-preset", encPreset,
+			"-crf", strconv.Itoa(encCRF),
+			"-vf", fmt.Sprintf("scale=-2:%d:flags=lanczos", height),
+			"-pix_fmt", "yuv420p",
+			"-map", audioMap,
+			"-c:a", "aac", "-b:a", bitrate,
+			"-af", audioFilter,
+			"-ac", "2", "-sn", "-dn",
+			"-movflags", "+faststart",
 			"-progress", "pipe:1", "-nostats",
 			"-f", "mp4", out,
 		}
@@ -141,25 +183,32 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 		return runFFmpegProgress(ctx, report, duration, args...)
 	}
 
-	err = run(src, tmp, "libx264", config.VideoCRF)
+	err = run(src, tmp, "libx264", preset, crf)
 	if err != nil {
 		report(TranscodeProgress{Stage: "repairing"})
 		repaired := src + ".unmanic.repair.mkv"
 		defer os.Remove(repaired)
 		if rerr := runRemux(ctx, src, repaired); rerr == nil {
-			err = run(repaired, tmp, "libx264", config.VideoCRF)
+			err = run(repaired, tmp, "libx264", preset, crf)
 		}
 	}
 	if err != nil {
-		report(TranscodeProgress{Stage: "encoding (h265 fallback)"})
+		// Retry H.264 with the fastest preset and a higher CRF instead of
+		// switching codecs: the library contract is H.264/AAC MP4.
+		report(TranscodeProgress{Stage: "encoding (retry)"})
 		os.Remove(tmp)
-		err = run(src, tmp, "libx265", config.VideoCRF+4)
+		retryCRF := crf + 6
+		if retryCRF > 51 {
+			retryCRF = 51
+		}
+		err = run(src, tmp, "libx264", "ultrafast", retryCRF)
 	}
 	if err != nil {
 		report(TranscodeProgress{Stage: "copy fallback"})
 		os.Remove(tmp)
 		err = runFFmpegProgress(ctx, report, duration, "-hide_banner", "-y", "-err_detect", "ignore_err",
-			"-i", src, "-c", "copy", "-f", "mp4", tmp)
+			"-i", src, "-map", "0:v:0", "-map", audioMap,
+			"-c", "copy", "-movflags", "+faststart", "-f", "mp4", tmp)
 	}
 	if err != nil {
 		return err
@@ -371,7 +420,11 @@ func liveUpdate(id int64, fn func(*LiveJob)) *LiveJob {
 func liveGet(id int64) *LiveJob {
 	liveMu.Lock()
 	defer liveMu.Unlock()
-	return liveJobs[id]
+	j, ok := liveJobs[id]
+	if !ok {
+		return nil
+	}
+	return copyLiveJob(j)
 }
 
 func liveRemove(id int64) {
@@ -380,12 +433,22 @@ func liveRemove(id int64) {
 	delete(liveJobs, id)
 }
 
+// copyLiveJob returns a snapshot so renderers never read fields that a
+// running transcode goroutine is mutating.
+func copyLiveJob(j *LiveJob) *LiveJob {
+	cp := *j
+	if j.Logs != nil {
+		cp.Logs = append([]string(nil), j.Logs...)
+	}
+	return &cp
+}
+
 func liveSnapshot() []*LiveJob {
 	liveMu.Lock()
 	defer liveMu.Unlock()
 	out := make([]*LiveJob, 0, len(liveJobs))
 	for _, j := range liveJobs {
-		out = append(out, j)
+		out = append(out, copyLiveJob(j))
 	}
 	return out
 }
@@ -398,12 +461,12 @@ func liveCount() int {
 
 // JobPayload is the unit of work exchanged with worker nodes.
 type JobPayload struct {
-	ID           int64  `json:"id"`
-	WantedID     int64  `json:"wanted_id"`
-	MediaType    string `json:"media_type"`
-	Title        string `json:"title"`
-	Episode      string `json:"episode"`
-	SourcePath   string `json:"source_path"`
-	DestPath     string `json:"dest_path"`
-	WorkerNode   string `json:"worker_node"`
+	ID         int64  `json:"id"`
+	WantedID   int64  `json:"wanted_id"`
+	MediaType  string `json:"media_type"`
+	Title      string `json:"title"`
+	Episode    string `json:"episode"`
+	SourcePath string `json:"source_path"`
+	DestPath   string `json:"dest_path"`
+	WorkerNode string `json:"worker_node"`
 }

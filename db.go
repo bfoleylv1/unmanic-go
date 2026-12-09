@@ -226,7 +226,7 @@ func setWantedNextSearch(id int64, at time.Time) error {
 // marks the item failed once MaxRetry is reached.
 func bumpRetry(w *WantedItem) {
 	retry := w.RetryCount + 1
-	if config.MaxRetry > 0 && retry >= config.MaxRetry {
+	if cfg().MaxRetry > 0 && retry >= cfg().MaxRetry {
 		db.Exec(`UPDATE wanted_items SET retry_count=?, status='failed', updated_at=? WHERE id=?`,
 			retry, time.Now(), w.ID)
 		return
@@ -521,14 +521,19 @@ func jobsForWanted(id int64) []*TranscodeJob {
 // requeueLocalStuckJobs re-queues local jobs that were mid-encode when the
 // process died, so a restart never leaves them stuck in "running".
 func requeueLocalStuckJobs() {
-	db.Exec(`UPDATE transcode_jobs SET status='queued', stage='queued', error_msg='requeued after restart' WHERE status='running' AND worker_node=?`, config.NodeName)
+	db.Exec(`UPDATE transcode_jobs SET status='queued', stage='queued', error_msg='requeued after restart' WHERE status='running' AND worker_node=?`, cfg().NodeName)
 }
 
 // watchdogStuckRemoteJobs errors out remote jobs that never reported back.
 func watchdogStuckRemoteJobs() {
-	db.Exec(`UPDATE transcode_jobs SET status='error', stage='error', error_msg='watchdog: no worker heartbeat for 2h', finished_at=?
+	mins := cfg().WorkerTimeoutMin
+	if mins <= 0 {
+		mins = 90
+	}
+	db.Exec(`UPDATE transcode_jobs SET status='error', stage='error', error_msg=?, finished_at=?
 		WHERE status='running' AND worker_node<>? AND started_at IS NOT NULL AND started_at < ?`,
-		time.Now(), config.NodeName, time.Now().Add(-2*time.Hour))
+		fmt.Sprintf("watchdog: no worker heartbeat for %dm", mins),
+		time.Now(), cfg().NodeName, time.Now().Add(-time.Duration(mins)*time.Minute))
 }
 
 // ---------- activity_log ----------
@@ -588,4 +593,32 @@ func storageStatsFull() (savedBytes, totalSource, totalOutput int64, done24h int
 	row = db.QueryRow(`SELECT COUNT(*) FROM transcode_jobs WHERE status='done' AND finished_at >= ?`, time.Now().Add(-24*time.Hour))
 	row.Scan(&done24h)
 	return
+}
+
+// pruneActivity keeps the activity feed bounded so the DB and the live
+// dashboard do not grow without limit over months of operation.
+func pruneActivity(keep int) {
+	if keep < 100 {
+		keep = 100
+	}
+	db.Exec(`DELETE FROM activity_log WHERE id NOT IN (
+		SELECT id FROM activity_log ORDER BY id DESC LIMIT ?)`, keep)
+}
+
+// wantedExists reports whether a specific episode/movie row already exists, so
+// the Seerr poller can skip enrichment calls for requests it already has.
+func wantedExists(mediaType string, tmdbID int64, season, episode int) bool {
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM wanted_items
+		WHERE media_type=? AND tmdb_id=? AND season=? AND episode=?`,
+		mediaType, tmdbID, season, episode).Scan(&n)
+	return n > 0
+}
+
+// countWantedSeason returns how many episodes of a season are already stored.
+func countWantedSeason(tmdbID int64, season int) int {
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM wanted_items
+		WHERE media_type='tv' AND tmdb_id=? AND season=?`, tmdbID, season).Scan(&n)
+	return n
 }

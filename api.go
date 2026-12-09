@@ -44,23 +44,23 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	saved, totalSrc, totalOut, done24h := storageStatsFull()
 	active := liveCount()
 	max := 0
-	for _, n := range config.Nodes {
+	for _, n := range cfg().Nodes {
 		if n.Workers > 0 {
 			max += n.Workers
 		}
 	}
 	if max == 0 {
-		max = config.Workers
+		max = cfg().Workers
 	}
 	summary := map[string]any{
-		"mode": config.Mode, "node": config.NodeName, "paused": config.Paused,
+		"mode": cfg().Mode, "node": cfg().NodeName, "paused": cfg().Paused,
 		"wanted": counts["wanted"], "grabbed": counts["grabbed"], "transcoding": counts["transcoding"],
 		"fulfilled": counts["fulfilled"], "failed": counts["failed"],
 		"active_transcodes": active, "max_transcodes": max,
 		"saved_bytes": saved, "source_bytes": totalSrc, "output_bytes": totalOut,
 		"completed_24h": done24h, "live_jobs": active,
 	}
-	if q, err := newSab().Queue(r.Context()); err == nil {
+	if q, err := cachedSabQueue(r.Context()); err == nil {
 		summary["sab_queued"] = len(q.Slots)
 		summary["sab_speed"] = q.Speed
 	}
@@ -225,13 +225,12 @@ func handleWantedBulk(w http.ResponseWriter, r *http.Request) {
 // ---------- queue / workers ----------
 
 func handleSabQueueJSON(w http.ResponseWriter, r *http.Request) {
-	sab := newSab()
-	q, err := sab.Queue(r.Context())
+	q, err := cachedSabQueue(r.Context())
 	if err != nil {
 		writeErr(w, 502, err)
 		return
 	}
-	h, _ := sab.History(r.Context(), 100)
+	h, _ := cachedSabHistory(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"queue": q, "history": h})
 }
 
@@ -289,14 +288,14 @@ func handleWorkerCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleWorkersPause(w http.ResponseWriter, r *http.Request) {
-	config.Paused = true
+	updateConfig(func(c *Config) { c.Paused = true })
 	saveConfig()
 	addActivity("system", "warn", "Pipeline paused", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": true})
 }
 
 func handleWorkersResume(w http.ResponseWriter, r *http.Request) {
-	config.Paused = false
+	updateConfig(func(c *Config) { c.Paused = false })
 	saveConfig()
 	addActivity("system", "info", "Pipeline resumed", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": false})
@@ -333,7 +332,7 @@ func handleSearchNow(w http.ResponseWriter, r *http.Request) {
 func handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, config)
+		writeJSON(w, http.StatusOK, cfg())
 	case http.MethodPost:
 		var patch map[string]json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
@@ -344,12 +343,13 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
+		updateConfig(validateConfig)
 		if err := saveConfig(); err != nil {
 			writeErr(w, 500, err)
 			return
 		}
 		addActivity("system", "info", "Configuration updated", 0)
-		writeJSON(w, http.StatusOK, config)
+		writeJSON(w, http.StatusOK, cfg())
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -390,14 +390,14 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func jellyfinPing(ctx context.Context) error {
-	if config.JellyfinURL == "" {
+	if cfg().JellyfinURL == "" {
 		return fmt.Errorf("jellyfin URL not configured")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(config.JellyfinURL, "/")+"/System/Info", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg().JellyfinURL, "/")+"/System/Info", nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Emby-Token", config.JellyfinToken)
+	req.Header.Set("X-Emby-Token", cfg().JellyfinToken)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return err
@@ -420,12 +420,12 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if config.WebhookToken != "" {
+	if cfg().WebhookToken != "" {
 		tok := r.URL.Query().Get("token")
 		if tok == "" {
 			tok = r.Header.Get("X-Webhook-Token")
 		}
-		if tok != config.WebhookToken {
+		if tok != cfg().WebhookToken {
 			writeErr(w, http.StatusUnauthorized, fmt.Errorf("bad webhook token"))
 			return
 		}
@@ -449,7 +449,7 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 func handleQuickSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("query"))
-	if q == "" || config.ProwlarrURL == "" {
+	if q == "" || cfg().ProwlarrURL == "" {
 		fmt.Fprint(w, "")
 		return
 	}
@@ -489,8 +489,8 @@ func quickSearchResults(ctx context.Context, query, cat string) []*quickResult {
 }
 
 func nodeHealth() []map[string]any {
-	out := make([]map[string]any, 0, len(config.Nodes))
-	for _, n := range config.Nodes {
+	out := make([]map[string]any, 0, len(cfg().Nodes))
+	for _, n := range cfg().Nodes {
 		item := map[string]any{
 			"name": n.Name, "url": n.URL, "media_types": n.MediaTypes,
 			"workers": n.Workers, "online": true,

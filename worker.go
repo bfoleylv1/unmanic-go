@@ -57,11 +57,11 @@ func (s *workerState) running() int {
 
 // workerAuthorized validates the shared worker token on inbound requests.
 func workerAuthorized(r *http.Request) bool {
-	if config.WorkerToken == "" {
+	if cfg().WorkerToken == "" {
 		return true
 	}
-	return r.Header.Get("X-Worker-Token") == config.WorkerToken ||
-		r.Header.Get("X-Api-Key") == config.WorkerToken
+	return r.Header.Get("X-Worker-Token") == cfg().WorkerToken ||
+		r.Header.Get("X-Api-Key") == cfg().WorkerToken
 }
 
 // ---------- inbound job execution (worker mode) ----------
@@ -100,6 +100,12 @@ func runWorkerJob(ctx context.Context, p JobPayload) {
 	var lastReport time.Time
 	var lastStage string
 
+	srcBytes := fileSize(p.SourcePath)
+	if v, err := findVideoFile(p.SourcePath); err == nil {
+		p.SourcePath = v
+		srcBytes = fileSize(v)
+	}
+
 	err := executeTranscode(ctx, &p, func(pr TranscodeProgress) {
 		if pr.Stage != "" && pr.Stage != lastStage {
 			lastStage = pr.Stage
@@ -114,7 +120,7 @@ func runWorkerJob(ctx context.Context, p JobPayload) {
 		})
 	})
 
-	res := jobResult{SourceBytes: fileSize(p.SourcePath), DurationSec: time.Since(start).Seconds()}
+	res := jobResult{SourceBytes: srcBytes, DurationSec: time.Since(start).Seconds()}
 	if err != nil {
 		if ctx.Err() != nil {
 			res.Error = "cancelled"
@@ -128,17 +134,17 @@ func runWorkerJob(ctx context.Context, p JobPayload) {
 }
 
 func reportProgress(p *progressPayload) {
-	if config.OrchestratorURL == "" {
+	if cfg().OrchestratorURL == "" {
 		return
 	}
 	body, _ := json.Marshal(p)
-	url := strings.TrimRight(config.OrchestratorURL, "/") + fmt.Sprintf("/api/internal/jobs/%d/progress", p.ID)
+	url := strings.TrimRight(cfg().OrchestratorURL, "/") + fmt.Sprintf("/api/internal/jobs/%d/progress", p.ID)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Worker-Token", config.WorkerToken)
+	req.Header.Set("X-Worker-Token", cfg().WorkerToken)
 	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
 	if err != nil {
 		return
@@ -147,19 +153,19 @@ func reportProgress(p *progressPayload) {
 }
 
 func reportComplete(id int64, res jobResult) {
-	if config.OrchestratorURL == "" {
+	if cfg().OrchestratorURL == "" {
 		// Local worker without an orchestrator still updates its own DB.
 		applyJobResult(id, res)
 		return
 	}
 	body, _ := json.Marshal(res)
-	url := strings.TrimRight(config.OrchestratorURL, "/") + fmt.Sprintf("/api/internal/jobs/%d/complete", id)
+	url := strings.TrimRight(cfg().OrchestratorURL, "/") + fmt.Sprintf("/api/internal/jobs/%d/complete", id)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Worker-Token", config.WorkerToken)
+	req.Header.Set("X-Worker-Token", cfg().WorkerToken)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		log.Printf("worker: completion report for job %d failed: %v", id, err)
@@ -194,8 +200,8 @@ func handleWorkerHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "node": config.NodeName, "mode": config.Mode,
-		"running": wk.running(), "max": maxInt(config.Workers, 1),
+		"ok": true, "node": cfg().NodeName, "mode": cfg().Mode,
+		"running": wk.running(), "max": maxInt(cfg().Workers, 1),
 	})
 }
 
@@ -251,7 +257,7 @@ func handleInternalComplete(w http.ResponseWriter, r *http.Request) {
 // startWorker wires up the worker-mode loops. This node receives jobs over
 // HTTP (see handleWorkerJob) and reports back to the orchestrator.
 func startWorker(ctx context.Context) {
-	addActivity("system", "info", fmt.Sprintf("Worker node %s online (max %d)", config.NodeName, maxInt(config.Workers, 1)), 0)
+	addActivity("system", "info", fmt.Sprintf("Worker node %s online (max %d)", cfg().NodeName, maxInt(cfg().Workers, 1)), 0)
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
