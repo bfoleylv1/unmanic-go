@@ -169,6 +169,7 @@ func defaultConfig() Config {
 		RequireEnglish:     true,
 		SearchIntervalSec:  60,
 		MonitorIntervalSec: 15,
+		LibraryScanMinutes: 60,
 		MaxRetry:           24,
 		WorkerTimeoutMin:   90,
 		Mode:               "orchestrator",
