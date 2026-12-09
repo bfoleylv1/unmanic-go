@@ -221,6 +221,17 @@
             <div style="display:flex;gap:10px;margin-top:12px">
               <button type="button" class="btn btn-sm" onclick="addLibRow()">+ Add library</button>
             </div>
+            <div class="form-grid" style="margin-top:14px">
+              <div class="field">
+                <label>Missing-file scan interval (minutes, 0 = off)</label>
+                <input type="number" name="library_scan_minutes" value="{{.Config.LibraryScanMinutes}}">
+                <span class="hint">Re-queues deleted files; refuses mass re-queue if the disk looks unmounted.</span>
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <button type="button" class="btn btn-sm" onclick="scanLibrary(this)">Scan library now</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -284,6 +295,11 @@
               <div class="field">
                 <label>Concurrent local transcodes</label>
                 <input type="number" min="1" max="16" name="workers" value="{{.Config.Workers}}">
+              </div>
+              <div class="field">
+                <label>Transcode scratch (RAM disk)</label>
+                <input name="transcode_temp_dir" value="{{.Config.TranscodeTempDir}}" placeholder="/dev/shm/unmanic">
+                <span class="hint">Encodes are written here, then moved into the library. Defaults to /dev/shm if blank.</span>
               </div>
               <div class="field">
                 <label>FFmpeg path</label>

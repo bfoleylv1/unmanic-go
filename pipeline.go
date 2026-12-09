@@ -29,6 +29,7 @@ func startOrchestrator(ctx context.Context) {
 	go dispatchLoop(ctx)
 	go watchdogLoop(ctx)
 	go refreshLoop(ctx)
+	go libraryLoop(ctx)
 	startSSEBroadcaster(ctx)
 }
 

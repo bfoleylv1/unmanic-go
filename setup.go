@@ -42,7 +42,7 @@ func handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"complete":  c.SetupComplete,
 		"missing":   setupMissing(c),
 		"libraries": c.Libraries,
-		"system":    systemStatus(c.FFmpegPath, c.FFprobePath),
+		"system":    systemStatus(c.FFmpegPath, c.FFprobePath, c.TranscodeTempDir),
 	})
 }
 
@@ -144,7 +144,7 @@ func atoiDefault(s string, def int) int {
 
 // ---------- system checks ----------
 
-func systemStatus(ffmpegPath, ffprobePath string) map[string]any {
+func systemStatus(ffmpegPath, ffprobePath, tempDir string) map[string]any {
 	ff := resolveBin(ffmpegPath, "ffmpeg")
 	fp := resolveBin(ffprobePath, "ffprobe")
 	out := map[string]any{
@@ -178,7 +178,44 @@ func systemStatus(ffmpegPath, ffprobePath string) map[string]any {
 			out["aac"] = strings.Contains(enc, " aac ")
 		}
 	}
+
+	tmp := transcodeTempDirFor(tempDir)
+	out["transcode_temp_dir"] = tmp
+	out["transcode_temp_is_ramdisk"] = isRamDisk(tmp)
+	if tmp != "" {
+		out["transcode_temp_free_gb"] = float64(freeBytes(tmp)) / (1 << 30)
+	}
 	return out
+}
+
+// isRamDisk reports whether path lives on tmpfs/ramfs, using the kernel mount
+// table so it works regardless of how the temp dir was configured.
+func isRamDisk(path string) bool {
+	if path == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	data, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return strings.HasPrefix(abs, "/dev/shm")
+	}
+	bestMount, bestType := "", ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		mount := strings.ReplaceAll(strings.ReplaceAll(fields[1], `\040`, " "), `\011`, "\t")
+		if abs == mount || strings.HasPrefix(abs, strings.TrimRight(mount, "/")+"/") {
+			if len(mount) >= len(bestMount) {
+				bestMount, bestType = mount, fields[2]
+			}
+		}
+	}
+	return bestType == "tmpfs" || bestType == "ramfs"
 }
 
 func binVersion(ctx context.Context, bin string) (string, error) {
@@ -202,13 +239,14 @@ func handleFfmpegInfo(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ff := q.Get("ffmpeg_path")
 	fp := q.Get("ffprobe_path")
+	td := q.Get("transcode_temp_dir")
 	if ff == "" {
 		ff = cfg().FFmpegPath
 	}
 	if fp == "" {
 		fp = cfg().FFprobePath
 	}
-	writeJSON(w, http.StatusOK, systemStatus(ff, fp))
+	writeJSON(w, http.StatusOK, systemStatus(ff, fp, td))
 }
 
 // handlePathTest checks whether a configured path exists / is writable without
@@ -282,5 +320,5 @@ func pathStatus(p string) map[string]any {
 // handleToolsInfo returns the detected binaries plus a short encoder report
 // for the Settings > Transcode panel.
 func handleToolsInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, systemStatus(cfg().FFmpegPath, cfg().FFprobePath))
+	writeJSON(w, http.StatusOK, systemStatus(cfg().FFmpegPath, cfg().FFprobePath, cfg().TranscodeTempDir))
 }

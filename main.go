@@ -115,6 +115,7 @@ func routes() http.Handler {
 	mux.HandleFunc("/api/setup/path-test", handlePathTest)
 	mux.HandleFunc("/api/naming/preview", handleNamingPreview)
 	mux.HandleFunc("/api/tools/info", handleToolsInfo)
+	mux.HandleFunc("/api/library/scan", handleLibraryScan)
 
 	// Queue
 	mux.HandleFunc("/api/queue/sab", handleSabQueueJSON)

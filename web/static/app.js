@@ -18,6 +18,23 @@
 
   window.postJSON = postJSON;
 
+  // tempDirHTML renders the transcode scratch location and RAM-disk status
+  // returned by /api/setup/ffmpeg.
+  function tempDirHTML(res) {
+    if (!res || !res.transcode_temp_dir) {
+      return '<span class="pill amber">no writable scratch dir</span>';
+    }
+    const ram = res.transcode_temp_is_ramdisk
+      ? '<span class="pill green">RAM disk</span>'
+      : '<span class="pill amber">disk (not RAM)</span>';
+    let gb = "";
+    if (typeof res.transcode_temp_free_gb === "number") {
+      gb = ' <span class="muted small">' + res.transcode_temp_free_gb.toFixed(1) + " GB free</span>";
+    }
+    return ram + ' <span class="mono small">' + res.transcode_temp_dir + "</span>" + gb;
+  }
+  window.tempDirHTML = tempDirHTML;
+
   window.toast = function (msg, kind) {
     let el = document.querySelector(".toast");
     if (!el) {
@@ -157,6 +174,19 @@
     try { await postJSON("/api/workers/" + id + "/cancel"); window.toast("Cancel requested", "ok"); }
     catch (e) { window.toast(e.message, "err"); }
   };
+  window.scanLibrary = async function (btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await postJSON("/api/library/scan", {});
+      window.toast("Library scan started", "ok");
+      const out = document.getElementById("library-scan-result");
+      if (out) out.textContent = "scan running…";
+    } catch (e) {
+      window.toast(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
   window.blacklistNzo = async function (nzo) {
     try { await postJSON("/api/queue/sab/" + encodeURIComponent(nzo) + "/blacklist"); window.toast("Removed & blacklisted", "ok"); }
     catch (e) { window.toast(e.message, "err"); }
@@ -228,13 +258,15 @@
     if (btn) btn.disabled = true;
     try {
       const res = await getJSON("/api/setup/ffmpeg?ffmpeg_path=" + encodeURIComponent(settingsValue("ffmpeg_path")) +
-        "&ffprobe_path=" + encodeURIComponent(settingsValue("ffprobe_path")));
+        "&ffprobe_path=" + encodeURIComponent(settingsValue("ffprobe_path")) +
+        "&transcode_temp_dir=" + encodeURIComponent(settingsValue("transcode_temp_dir")));
       if (out) {
         out.innerHTML = (res.ffmpeg_ok ? '<span class="pill green">ffmpeg</span>' : '<span class="pill red">ffmpeg missing</span>') +
           " " + (res.ffprobe_ok ? '<span class="pill green">ffprobe</span>' : '<span class="pill red">ffprobe missing</span>') +
           "<br>" + (res.libx264 ? '<span class="pill green">libx264</span>' : '<span class="pill amber">no libx264</span>') +
           " " + (res.libx265 ? '<span class="pill green">libx265</span>' : '<span class="pill amber">no libx265</span>') +
-          " " + (res.aac ? '<span class="pill green">aac</span>' : '<span class="pill amber">no aac</span>');
+          " " + (res.aac ? '<span class="pill green">aac</span>' : '<span class="pill amber">no aac</span>') +
+          "<br>" + tempDirHTML(res);
       }
     } catch (e) {
       if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
@@ -436,7 +468,8 @@
     if (btn) btn.disabled = true;
     try {
       const res = await getJSON("/api/setup/ffmpeg?ffmpeg_path=" + encodeURIComponent(ff) +
-        "&ffprobe_path=" + encodeURIComponent(fp));
+        "&ffprobe_path=" + encodeURIComponent(fp) +
+        "&transcode_temp_dir=" + encodeURIComponent(panel.querySelector('[name="transcode_temp_dir"]') ? panel.querySelector('[name="transcode_temp_dir"]').value : ""));
       if (!out) return;
       let html = "";
       html += res.ffmpeg_ok ? '<span class="pill green">ffmpeg</span>' : '<span class="pill red">ffmpeg missing</span>';
@@ -448,6 +481,7 @@
         html += res.libx264 ? '<span class="pill green">libx264</span>' : '<span class="pill amber">no libx264</span>';
         html += " " + (res.libx265 ? '<span class="pill green">libx265</span>' : '<span class="pill amber">no libx265</span>');
         html += " " + (res.aac ? '<span class="pill green">aac</span>' : '<span class="pill amber">no aac</span>');
+        html += "<br>" + tempDirHTML(res);
       }
       out.innerHTML = html;
     } catch (e) {

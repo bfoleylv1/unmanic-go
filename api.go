@@ -171,7 +171,25 @@ func handleWantedAction(w http.ResponseWriter, r *http.Request) {
 		}
 		db.Exec(`UPDATE wanted_items SET retry_count=0, next_search_at=? WHERE id=?`, time.Now(), id)
 		if r.URL.Query().Get("force") == "1" {
-			db.Exec(`DELETE FROM grab_history WHERE wanted_id=?`, id)
+			// Retire grabs instead of deleting history so the same release can
+			// be grabbed again (used by Re-download / missing-file recovery).
+			db.Exec(`UPDATE grab_history SET status='missing', updated_at=? WHERE wanted_id=?`, time.Now(), id)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "redownload":
+		// Force a fresh download for this item: retire every previous grab so
+		// a previously blacklisted release becomes eligible again.
+		if err := updateWantedStatus(id, "wanted"); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		db.Exec(`UPDATE wanted_items SET retry_count=0, next_search_at=? WHERE id=?`, time.Now(), id)
+		db.Exec(`UPDATE grab_history SET status='missing', updated_at=? WHERE wanted_id=?`, time.Now(), id)
+		addActivity("wanted", "info", fmt.Sprintf("Re-download requested: %s", wantedLabel(wanted)), id)
+		select {
+		case searchTrigger <- struct{}{}:
+		default:
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
@@ -451,6 +469,21 @@ func jellyfinPingURL(ctx context.Context, base, token string) error {
 		return fmt.Errorf("jellyfin: %s", resp.Status)
 	}
 	return nil
+}
+
+// handleLibraryScan triggers a missing-file sweep now.
+func handleLibraryScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		checked, requeued := libraryScanOnce(ctx)
+		addActivity("system", "info", fmt.Sprintf("Library scan complete: %d checked, %d re-queued", checked, requeued), 0)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }
 
 func handleNodes(w http.ResponseWriter, r *http.Request) {

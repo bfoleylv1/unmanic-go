@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -68,8 +69,14 @@ func resolveBin(configured, fallback string) string {
 // returns "" when none is usable, in which case the caller writes beside the
 // destination file.
 func transcodeTempDir() string {
+	return transcodeTempDirFor(cfg().TranscodeTempDir)
+}
+
+// transcodeTempDirFor resolves a scratch directory, honouring an explicit
+// override (used by the setup wizard to test an unsaved path).
+func transcodeTempDirFor(configured string) string {
 	var candidates []string
-	if p := strings.TrimSpace(cfg().TranscodeTempDir); p != "" {
+	if p := strings.TrimSpace(configured); p != "" {
 		candidates = append(candidates, p)
 	}
 	candidates = append(candidates,

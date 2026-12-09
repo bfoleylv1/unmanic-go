@@ -174,6 +174,11 @@
           <input type="number" name="workers" value="{{.Config.Workers}}">
         </div>
         <div class="field">
+          <label>Transcode Scratch (RAM disk)</label>
+          <input name="transcode_temp_dir" value="{{.Config.TranscodeTempDir}}" placeholder="/dev/shm/unmanic">
+          <span class="hint">Temporary encode location; moved into the library when done.</span>
+        </div>
+        <div class="field">
           <label>FFmpeg Path</label>
           <input name="ffmpeg_path" value="{{.Config.FFmpegPath}}">
         </div>
@@ -268,6 +273,20 @@
         </table>
       </div>
       <p class="muted small" style="margin-bottom:0">The default root of each media type is used for new imports.</p>
+      <div class="form-grid" style="margin-top:14px">
+        <div class="field">
+          <label>Missing-file scan interval (minutes, 0 = off)</label>
+          <input type="number" name="library_scan_minutes" value="{{.Config.LibraryScanMinutes}}">
+          <span class="hint">Deletes/moves are detected and the item is re-queued. A mass-missing library is treated as an unmounted disk and left alone.</span>
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <div class="field-row">
+            <button type="button" class="btn btn-sm" onclick="scanLibrary(this)">Scan library now</button>
+            <span id="library-scan-result" class="muted small"></span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 

@@ -50,10 +50,11 @@ type Config struct {
 	SabnzbdTVCategory     string `json:"sabnzbd_tv_category"`
 
 	// Paths
-	StagingDir string    `json:"staging_dir"`
-	MoviesDir  string    `json:"movies_dir"`
-	TVDir      string    `json:"tv_dir"`
-	Libraries  []Library `json:"libraries"`
+	StagingDir       string    `json:"staging_dir"`
+	TranscodeTempDir string    `json:"transcode_temp_dir"` // RAM disk scratch, e.g. /dev/shm/unmanic
+	MoviesDir        string    `json:"movies_dir"`
+	TVDir            string    `json:"tv_dir"`
+	Libraries        []Library `json:"libraries"`
 
 	// Canonical naming (tokens: {title} {year} {season} {season02} {episode}
 	// {episode02} {episode_title}); the extension is appended automatically.
@@ -139,6 +140,7 @@ func defaultConfig() Config {
 		SabnzbdMoviesCategory: "unmanic-movies",
 		SabnzbdTVCategory:     "unmanic-tv",
 		StagingDir:            "/mnt/backup/staging",
+		TranscodeTempDir:      "/dev/shm/unmanic",
 		MoviesDir:             "/mnt/movies",
 		TVDir:                 "/mnt/tv",
 		Libraries: []Library{
@@ -347,6 +349,7 @@ func validateConfig(c *Config) {
 	if c.StagingDir == "" {
 		c.StagingDir = "/mnt/backup/staging"
 	}
+	c.TranscodeTempDir = trimURL(c.TranscodeTempDir)
 	if c.MoviePathTemplate == "" {
 		c.MoviePathTemplate = "{title} ({year})/{title} ({year})"
 	}
