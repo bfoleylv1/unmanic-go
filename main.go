@@ -86,6 +86,7 @@ func routes() http.Handler {
 
 	// Live UI + SSE
 	mux.Handle("/events", hub)
+	mux.HandleFunc("/setup", handleSetup)
 	mux.HandleFunc("/ui/tab/", handleTab)
 	mux.HandleFunc("/ui/modal/releases/", handleReleasesModal)
 	mux.HandleFunc("/ui/drawer/", handleDrawer)
@@ -106,6 +107,14 @@ func routes() http.Handler {
 	mux.HandleFunc("/api/nodes", handleNodes)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/test/", handleTest)
+
+	// Setup wizard + diagnostics
+	mux.HandleFunc("/api/setup/status", handleSetupStatus)
+	mux.HandleFunc("/api/setup/finish", handleSetupFinish)
+	mux.HandleFunc("/api/setup/ffmpeg", handleFfmpegInfo)
+	mux.HandleFunc("/api/setup/path-test", handlePathTest)
+	mux.HandleFunc("/api/naming/preview", handleNamingPreview)
+	mux.HandleFunc("/api/tools/info", handleToolsInfo)
 
 	// Queue
 	mux.HandleFunc("/api/queue/sab", handleSabQueueJSON)

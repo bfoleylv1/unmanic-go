@@ -4,6 +4,7 @@
 
   <div class="panel">
     <div class="panel-head"><h2>Connections</h2>
+      <a class="btn btn-sm" href="/setup">Run setup wizard</a>
       <span class="muted small">all integrations · API keys stored locally in SQLite</span>
     </div>
     <div class="panel-body">
@@ -135,6 +136,13 @@
     <div class="panel-body">
       <div class="form-grid">
         <div class="field">
+          <label>Video Codec</label>
+          <select name="video_codec">
+            <option value="h264" {{if eq .Config.VideoCodec "h264"}}selected{{end}}>H.264 (compatibility)</option>
+            <option value="h265" {{if eq .Config.VideoCodec "h265"}}selected{{end}}>H.265 / HEVC (smaller)</option>
+          </select>
+        </div>
+        <div class="field">
           <label>Target Height</label>
           <input type="number" name="video_height" value="{{.Config.VideoHeight}}">
         </div>
@@ -151,6 +159,13 @@
           <input name="audio_bitrate" value="{{.Config.AudioBitrate}}">
         </div>
         <div class="field">
+          <label>Audio Channels</label>
+          <select name="audio_channels" data-num="1">
+            <option value="2" {{if eq .Config.AudioChannels 2}}selected{{end}}>Stereo (2.0)</option>
+            <option value="1" {{if eq .Config.AudioChannels 1}}selected{{end}}>Mono (1.0)</option>
+          </select>
+        </div>
+        <div class="field">
           <label>Volume Boost</label>
           <input type="number" step="0.1" name="volume_boost" value="{{.Config.VolumeBoost}}">
         </div>
@@ -165,6 +180,14 @@
         <div class="field">
           <label>FFprobe Path</label>
           <input name="ffprobe_path" value="{{.Config.FFprobePath}}">
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <button type="button" class="btn btn-sm" onclick="detectFfmpegSettings(this)">Detect FFmpeg / encoders</button>
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <span id="ffmpeg-info-settings" class="muted small"></span>
         </div>
         <div class="field">
           <label>Mode</label>
@@ -216,6 +239,39 @@
   </div>
 
   <div class="panel">
+    <div class="panel-head"><h2>Libraries</h2>
+      <button type="button" class="btn btn-sm" onclick="addLibRow()">+ Add library</button>
+      <span class="muted small">root folders finished media is imported into</span>
+    </div>
+    <div class="panel-body">
+      <div class="table-wrap">
+        <table class="grid" id="lib-table">
+          <thead><tr><th>Name</th><th>Type</th><th>Path</th><th>Default</th><th>Path check</th><th></th></tr></thead>
+          <tbody id="lib-rows">
+            {{range .Config.Libraries}}
+            <tr class="lib-row">
+              <td><input class="lib-name" value="{{.Name}}" placeholder="Movies"></td>
+              <td>
+                <select class="lib-type">
+                  <option value="movie" {{if eq .MediaType "movie"}}selected{{end}}>Movies</option>
+                  <option value="tv" {{if eq .MediaType "tv"}}selected{{end}}>TV</option>
+                </select>
+              </td>
+              <td><input class="lib-path mono" value="{{.Path}}" placeholder="/mnt/movies"></td>
+              <td><input type="checkbox" class="lib-default" {{if .Default}}checked{{end}}></td>
+              <td><button type="button" class="btn btn-sm" onclick="testLibPath(this)">Check</button>
+                  <span class="path-result small"></span></td>
+              <td><button type="button" class="btn btn-sm btn-danger" onclick="removeLibRow(this)">Remove</button></td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted small" style="margin-bottom:0">The default root of each media type is used for new imports.</p>
+    </div>
+  </div>
+
+  <div class="panel">
     <div class="panel-head"><h2>Paths &amp; Naming</h2>
       <span class="muted small">tokens: {title} {year} {season02} {episode02} {episode_title}</span>
     </div>
@@ -226,26 +282,23 @@
           <input name="staging_dir" value="{{.Config.StagingDir}}">
         </div>
         <div class="field">
-          <label>Movies Directory</label>
-          <input name="movies_dir" value="{{.Config.MoviesDir}}">
-        </div>
-        <div class="field">
-          <label>TV Directory</label>
-          <input name="tv_dir" value="{{.Config.TVDir}}">
-        </div>
-        <div class="field">
           <label>Seerr Poll Minutes</label>
           <input type="number" name="seerr_poll_minutes" value="{{.Config.SeerrPollMinutes}}">
         </div>
         <div class="field">
           <label>Movie Path Template</label>
-          <input name="movie_path_template" value="{{.Config.MoviePathTemplate}}">
+          <input id="settings-movie-template" name="movie_path_template" value="{{.Config.MoviePathTemplate}}">
         </div>
         <div class="field">
           <label>TV Path Template</label>
-          <input name="tv_path_template" value="{{.Config.TVPathTemplate}}">
+          <input id="settings-tv-template" name="tv_path_template" value="{{.Config.TVPathTemplate}}">
         </div>
       </div>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:12px">
+        <button type="button" class="btn btn-sm" onclick="previewSettingsNaming(this)">Preview naming</button>
+        <span class="muted small" id="settings-naming-note"></span>
+      </div>
+      <code class="preview-out" id="settings-naming-preview" style="margin-top:10px">…</code>
     </div>
   </div>
 

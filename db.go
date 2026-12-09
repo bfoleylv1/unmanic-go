@@ -306,7 +306,10 @@ func updateGrab(guid, status, storage string) error {
 
 func grabbedGUIDs() map[string]bool {
 	out := map[string]bool{}
-	rows, err := db.Query(`SELECT guid FROM grab_history`)
+	// "missing" grabs are retired so a re-queued item can download the same
+	// release again after its library file disappears. Failed releases stay in
+	// the set so a bad release is never retried automatically.
+	rows, err := db.Query(`SELECT guid FROM grab_history WHERE status <> 'missing'`)
 	if err != nil {
 		return out
 	}

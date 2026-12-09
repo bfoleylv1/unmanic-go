@@ -20,6 +20,15 @@ type WorkerNode struct {
 	Workers    int      `json:"workers"`     // max concurrent transcodes on this node
 }
 
+// Library is a root folder the app writes finished media into. The first
+// default library of each media type is used for new imports.
+type Library struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"` // "movie" or "tv"
+	Path      string `json:"path"`
+	Default   bool   `json:"default"`
+}
+
 // Config is the single source of runtime configuration. It lives as JSON in
 // the settings table and is patched over HTTP through /api/config.
 type Config struct {
@@ -41,9 +50,10 @@ type Config struct {
 	SabnzbdTVCategory     string `json:"sabnzbd_tv_category"`
 
 	// Paths
-	StagingDir string `json:"staging_dir"`
-	MoviesDir  string `json:"movies_dir"`
-	TVDir      string `json:"tv_dir"`
+	StagingDir string    `json:"staging_dir"`
+	MoviesDir  string    `json:"movies_dir"`
+	TVDir      string    `json:"tv_dir"`
+	Libraries  []Library `json:"libraries"`
 
 	// Canonical naming (tokens: {title} {year} {season} {season02} {episode}
 	// {episode02} {episode_title}); the extension is appended automatically.
@@ -56,10 +66,12 @@ type Config struct {
 	SeerrJellyfinJob string `json:"seerr_jellyfin_job"`
 
 	// Transcoding
+	VideoCodec         string  `json:"video_codec"` // "h264" or "h265"
 	VideoCRF           int     `json:"video_crf"`
 	VideoPreset        string  `json:"video_preset"`
 	VideoHeight        int     `json:"video_height"`
 	AudioBitrate       string  `json:"audio_bitrate"`
+	AudioChannels      int     `json:"audio_channels"`
 	VolumeBoost        float64 `json:"volume_boost"`
 	FFmpegPath         string  `json:"ffmpeg_path"`
 	FFprobePath        string  `json:"ffprobe_path"`
@@ -78,6 +90,7 @@ type Config struct {
 	// Pipeline behaviour
 	SearchIntervalSec  int `json:"search_interval_sec"`
 	MonitorIntervalSec int `json:"monitor_interval_sec"`
+	LibraryScanMinutes int `json:"library_scan_minutes"` // 0 disables missing-file checks
 	MaxRetry           int `json:"max_retry"`
 	WorkerTimeoutMin   int `json:"worker_timeout_min"` // remote job watchdog
 
@@ -89,8 +102,9 @@ type Config struct {
 	Nodes           []WorkerNode `json:"nodes"`
 
 	// Runtime controls
-	Paused       bool   `json:"paused"`
-	WebhookToken string `json:"webhook_token"`
+	Paused        bool   `json:"paused"`
+	WebhookToken  string `json:"webhook_token"`
+	SetupComplete bool   `json:"setup_complete"`
 }
 
 // config is stored behind an atomic pointer so pipeline goroutines read a
@@ -127,33 +141,39 @@ func defaultConfig() Config {
 		StagingDir:            "/mnt/backup/staging",
 		MoviesDir:             "/mnt/movies",
 		TVDir:                 "/mnt/tv",
-		MoviePathTemplate:     "{title} ({year})/{title} ({year})",
-		TVPathTemplate:        "{title} ({year})/Season {season02}/{title} - S{season02}E{episode02} - {episode_title}",
-		JellyfinURL:           "http://192.168.10.171:8096",
-		SeerrJellyfinJob:      "jellyfin-recent-scan",
-		VideoCRF:              23,
-		VideoPreset:           "fast",
-		VideoHeight:           720,
-		AudioBitrate:          "192k",
-		VolumeBoost:           1.5,
-		FFmpegPath:            "./ffmpeg",
-		FFprobePath:           "./ffprobe",
-		PreferEnglishAudio:    true,
-		Workers:               2,
-		BlockedTags:           []string{"CAM", "HDCAM", "TS", "HDTS", "TC", "TELESYNC", "SCR", "SCREENER", "DVDSCR", "HC", "HARDCODED", "KORSUB", "PASSWORDED", "NUKED"},
-		PreferSources:         []string{"WEB-DL", "BluRay", "WEBRip", "HDTV"},
-		PreferCodecs:          []string{"x264", "x265", "HEVC"},
-		MaxReleaseGB:          15,
-		MaxEpisodeGB:          5,
-		RateLimitSec:          1,
-		RequireEnglish:        true,
-		SearchIntervalSec:     60,
-		MonitorIntervalSec:    15,
-		MaxRetry:              24,
-		WorkerTimeoutMin:      90,
-		Mode:                  "orchestrator",
-		NodeName:              "plex",
-		OrchestratorURL:       "http://10.10.10.1:8080",
+		Libraries: []Library{
+			{Name: "Movies", MediaType: "movie", Path: "/mnt/movies", Default: true},
+			{Name: "TV Shows", MediaType: "tv", Path: "/mnt/tv", Default: true},
+		},
+		MoviePathTemplate:  "{title} ({year})/{title} ({year})",
+		TVPathTemplate:     "{title} ({year})/Season {season02}/{title} - S{season02}E{episode02} - {episode_title}",
+		JellyfinURL:        "http://192.168.10.171:8096",
+		SeerrJellyfinJob:   "jellyfin-recent-scan",
+		VideoCodec:         "h264",
+		VideoCRF:           23,
+		VideoPreset:        "fast",
+		VideoHeight:        720,
+		AudioBitrate:       "192k",
+		AudioChannels:      2,
+		VolumeBoost:        1.5,
+		FFmpegPath:         "./ffmpeg",
+		FFprobePath:        "./ffprobe",
+		PreferEnglishAudio: true,
+		Workers:            2,
+		BlockedTags:        []string{"CAM", "HDCAM", "TS", "HDTS", "TC", "TELESYNC", "SCR", "SCREENER", "DVDSCR", "HC", "HARDCODED", "KORSUB", "PASSWORDED", "NUKED"},
+		PreferSources:      []string{"WEB-DL", "BluRay", "WEBRip", "HDTV"},
+		PreferCodecs:       []string{"x264", "x265", "HEVC"},
+		MaxReleaseGB:       15,
+		MaxEpisodeGB:       5,
+		RateLimitSec:       1,
+		RequireEnglish:     true,
+		SearchIntervalSec:  60,
+		MonitorIntervalSec: 15,
+		MaxRetry:           24,
+		WorkerTimeoutMin:   90,
+		Mode:               "orchestrator",
+		NodeName:           "plex",
+		OrchestratorURL:    "http://10.10.10.1:8080",
 		Nodes: []WorkerNode{
 			{Name: "plex", MediaTypes: []string{"tv"}, Workers: 2},
 			{Name: "home-one", URL: "http://10.10.10.2:8080", MediaTypes: []string{"movie"}, Workers: 2},
@@ -169,6 +189,20 @@ func loadConfig() {
 		if err := json.Unmarshal([]byte(raw), &c); err != nil {
 			log.Printf("config: load failed, using defaults: %v", err)
 		}
+		// Configs written before libraries existed have no "libraries" key;
+		// clear the seeded defaults so validateConfig seeds them from the
+		// user's saved movies_dir/tv_dir instead of clobbering those paths.
+		var probe map[string]json.RawMessage
+		if json.Unmarshal([]byte(raw), &probe) == nil {
+			if _, ok := probe["libraries"]; !ok {
+				c.Libraries = nil
+			}
+		}
+	}
+	// Existing installs that already have all three integration keys were set
+	// up before the wizard existed; do not nag them every restart.
+	if !c.SetupComplete && c.SeerrAPIKey != "" && c.ProwlarrAPIKey != "" && c.SabnzbdAPIKey != "" {
+		c.SetupComplete = true
 	}
 	config.Store(&c)
 }
@@ -249,6 +283,9 @@ func validateConfig(c *Config) {
 	if c.MonitorIntervalSec < 5 {
 		c.MonitorIntervalSec = 15
 	}
+	if c.LibraryScanMinutes < 0 {
+		c.LibraryScanMinutes = 0
+	}
 	if c.Workers < 1 {
 		c.Workers = 1
 	}
@@ -267,8 +304,17 @@ func validateConfig(c *Config) {
 	if c.VideoPreset == "" {
 		c.VideoPreset = "fast"
 	}
+	switch strings.ToLower(strings.TrimSpace(c.VideoCodec)) {
+	case "h265", "hevc", "x265":
+		c.VideoCodec = "h265"
+	default:
+		c.VideoCodec = "h264"
+	}
 	if c.AudioBitrate == "" {
 		c.AudioBitrate = "192k"
+	}
+	if c.AudioChannels != 1 {
+		c.AudioChannels = 2
 	}
 	if c.VolumeBoost <= 0 || c.VolumeBoost > 4 {
 		c.VolumeBoost = 1.5
@@ -312,9 +358,92 @@ func validateConfig(c *Config) {
 			c.Nodes[i].Workers = 1
 		}
 	}
+	normalizeLibraries(c)
 	if c.Mode == "worker" && c.OrchestratorURL == "" {
 		log.Printf("config: warning: mode=worker but orchestrator_url is empty")
 	}
+}
+
+// normalizeLibraries cleans the library list, guarantees one default root per
+// media type and keeps the legacy MoviesDir/TVDir fields in sync.
+func normalizeLibraries(c *Config) {
+	seen := map[string]bool{}
+	var out []Library
+	hasMovie, hasTV := false, false
+	for _, l := range c.Libraries {
+		l.Path = strings.TrimSpace(l.Path)
+		if l.Path == "" {
+			continue
+		}
+		l.Name = strings.TrimSpace(l.Name)
+		if l.Name == "" {
+			l.Name = l.Path
+		}
+		if isTV(l.MediaType) {
+			l.MediaType = "tv"
+			hasTV = true
+		} else {
+			l.MediaType = "movie"
+			hasMovie = true
+		}
+		key := l.MediaType + "|" + l.Path
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, l)
+	}
+	if !hasMovie {
+		out = append(out, Library{Name: "Movies", MediaType: "movie", Path: c.MoviesDir, Default: true})
+	}
+	if !hasTV {
+		out = append(out, Library{Name: "TV Shows", MediaType: "tv", Path: c.TVDir, Default: true})
+	}
+	// Ensure exactly one default per type (first wins).
+	for _, mt := range []string{"movie", "tv"} {
+		found := false
+		for i := range out {
+			if out[i].MediaType != mt {
+				continue
+			}
+			if out[i].Default && !found {
+				found = true
+				continue
+			}
+			if out[i].Default && found {
+				out[i].Default = false
+			}
+		}
+		if !found {
+			for i := range out {
+				if out[i].MediaType == mt {
+					out[i].Default = true
+					break
+				}
+			}
+		}
+	}
+	c.Libraries = out
+	if p := defaultLibraryPath(out, "movie"); p != "" {
+		c.MoviesDir = p
+	}
+	if p := defaultLibraryPath(out, "tv"); p != "" {
+		c.TVDir = p
+	}
+}
+
+func defaultLibraryPath(libs []Library, mediaType string) string {
+	for _, l := range libs {
+		if l.MediaType == mediaType && l.Default {
+			return l.Path
+		}
+	}
+	for _, l := range libs {
+		if l.MediaType == mediaType {
+			return l.Path
+		}
+	}
+	return ""
 }
 
 // renderPathTemplate expands the naming tokens used for library paths.

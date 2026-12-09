@@ -1,0 +1,394 @@
+{{define "setup"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>unmanic-go · Setup</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="setup-body">
+<div class="setup-shell">
+
+  <header class="setup-top">
+    <div class="brand"><span class="dot"></span> unmanic-go <small>setup</small></div>
+    <div class="setup-top-actions">
+      <span class="muted small">Replaces Sonarr / Radarr + a transcode worker</span>
+      {{if .Config.SetupComplete}}<a class="btn btn-sm" href="/">Back to app</a>{{end}}
+    </div>
+  </header>
+
+  <div class="setup-grid">
+    <aside class="setup-rail">
+      <ol id="setup-steps">
+        <li data-goto="1" class="active"><span>1</span> Welcome</li>
+        <li data-goto="2"><span>2</span> Seerr</li>
+        <li data-goto="3"><span>3</span> Prowlarr</li>
+        <li data-goto="4"><span>4</span> SABnzbd</li>
+        <li data-goto="5"><span>5</span> Jellyfin</li>
+        <li data-goto="6"><span>6</span> Libraries</li>
+        <li data-goto="7"><span>7</span> Encoding</li>
+        <li data-goto="8"><span>8</span> Naming</li>
+        <li data-goto="9"><span>9</span> Finish</li>
+      </ol>
+      <div class="setup-rail-foot muted small">
+        Keys are stored locally in SQLite. Nothing leaves your network.
+      </div>
+    </aside>
+
+    <main class="setup-main">
+
+      <!-- 1 · welcome -->
+      <section class="wizard-panel" data-panel="1">
+        <div class="panel">
+          <div class="panel-head"><h2>Welcome</h2><span class="muted small">step 1 of 9</span></div>
+          <div class="panel-body">
+            <p class="lead">This wizard wires up the whole media pipeline. You can change everything later in
+              <b>Settings</b>, but finishing these steps gives you an *arr-grade stack with live status,
+              automatic transcoding and canonical naming.</p>
+            <div class="checklist">
+              <div class="check-item" id="chk-ffmpeg"><span class="spin"></span> Checking FFmpeg…</div>
+              <div class="check-item" id="chk-libs"><span class="spin"></span> Checking libraries…</div>
+              <div class="check-item" id="chk-webhook">Webhook URL <code id="webhook-url"></code>
+                <button type="button" class="btn btn-sm" onclick="copyWebhook()">Copy</button>
+              </div>
+            </div>
+            <div class="notice">
+              <b>How it flows:</b> Seerr request → Prowlarr search → SABnzbd download → FFmpeg transcode/rename →
+              atomic move into your library → Jellyfin + Seerr refresh.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2 · seerr -->
+      <section class="wizard-panel" data-panel="2" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Seerr / Overseerr / Jellyseerr</h2><span class="muted small">step 2 of 9</span></div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label>Seerr URL</label>
+                <input name="seerr_url" value="{{.Config.SeerrURL}}" placeholder="http://localhost:5055">
+              </div>
+              <div class="field">
+                <label>API Key</label>
+                <input name="seerr_api_key" value="{{.Config.SeerrAPIKey}}" placeholder="Settings → API Key">
+              </div>
+              <div class="field">
+                <label>Poll interval (minutes)</label>
+                <input type="number" name="seerr_poll_minutes" value="{{.Config.SeerrPollMinutes}}">
+                <span class="hint">Fallback when a webhook is missed.</span>
+              </div>
+              <div class="field">
+                <label>Webhook token (optional)</label>
+                <input name="webhook_token" value="{{.Config.WebhookToken}}" placeholder="shared secret in ?token=">
+                <span class="hint">Add the same token to the webhook URL in Seerr.</span>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="svc">Seerr</span>
+              <button type="button" class="btn btn-sm" data-test="seerr" data-panel="2">Test connection</button>
+              <span class="test-result" id="test-seerr-w"></span>
+            </div>
+            <div class="notice">Webhook URL to paste into Seerr:<br><code id="webhook-url-2"></code></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3 · prowlarr -->
+      <section class="wizard-panel" data-panel="3" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Prowlarr</h2><span class="muted small">step 3 of 9</span></div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label>Prowlarr URL</label>
+                <input name="prowlarr_url" value="{{.Config.ProwlarrURL}}" placeholder="http://localhost:9696">
+              </div>
+              <div class="field">
+                <label>API Key</label>
+                <input name="prowlarr_api_key" value="{{.Config.ProwlarrAPIKey}}">
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="svc">Prowlarr</span>
+              <button type="button" class="btn btn-sm" data-test="prowlarr" data-panel="3">Test connection</button>
+              <span class="test-result" id="test-prowlarr-w"></span>
+            </div>
+            <p class="muted small">unmanic-go queries Prowlarr directly with go-ptn parsing, so indexer results are
+              scored and filtered before anything is sent to SABnzbd.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 · sabnzbd -->
+      <section class="wizard-panel" data-panel="4" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>SABnzbd</h2><span class="muted small">step 4 of 9</span></div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label>SABnzbd URL</label>
+                <input name="sabnzbd_url" value="{{.Config.SabnzbdURL}}" placeholder="http://localhost:8082">
+              </div>
+              <div class="field">
+                <label>API Key</label>
+                <input name="sabnzbd_api_key" value="{{.Config.SabnzbdAPIKey}}">
+              </div>
+              <div class="field">
+                <label>Movies category</label>
+                <input name="sabnzbd_movies_category" value="{{.Config.SabnzbdMoviesCategory}}">
+              </div>
+              <div class="field">
+                <label>TV category</label>
+                <input name="sabnzbd_tv_category" value="{{.Config.SabnzbdTVCategory}}">
+              </div>
+              <div class="field">
+                <label>Completed download folder (staging)</label>
+                <input name="staging_dir" value="{{.Config.StagingDir}}">
+                <span class="hint">Where SABnzbd leaves completed jobs; must be readable by this service.</span>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="svc">SABnzbd</span>
+              <button type="button" class="btn btn-sm" data-test="sabnzbd" data-panel="4">Test connection</button>
+              <span class="test-result" id="test-sabnzbd-w"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5 · jellyfin -->
+      <section class="wizard-panel" data-panel="5" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Jellyfin</h2><span class="muted small">step 5 of 9 · optional</span></div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label>Jellyfin URL</label>
+                <input name="jellyfin_url" value="{{.Config.JellyfinURL}}" placeholder="http://192.168.1.10:8096">
+              </div>
+              <div class="field">
+                <label>API Token</label>
+                <input name="jellyfin_token" value="{{.Config.JellyfinToken}}">
+              </div>
+              <div class="field">
+                <label>Seerr Jellyfin scan job</label>
+                <input name="seerr_jellyfin_job" value="{{.Config.SeerrJellyfinJob}}">
+                <span class="hint">Usually <code>jellyfin-recent-scan</code>.</span>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="svc">Jellyfin</span>
+              <button type="button" class="btn btn-sm" data-test="jellyfin" data-panel="5">Test connection</button>
+              <span class="test-result" id="test-jellyfin-w"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6 · libraries -->
+      <section class="wizard-panel" data-panel="6" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Libraries</h2><span class="muted small">step 6 of 9</span></div>
+          <div class="panel-body">
+            <p class="muted small">Root folders where finished media is written. The default library of each type is
+              used for new imports; you can add more roots and mark one as default.</p>
+            <div class="table-wrap">
+              <table class="grid" id="lib-table">
+                <thead><tr><th>Name</th><th>Type</th><th>Path</th><th>Default</th><th>Path check</th><th></th></tr></thead>
+                <tbody id="lib-rows">
+                  {{range .Config.Libraries}}
+                  <tr class="lib-row">
+                    <td><input class="lib-name" value="{{.Name}}" placeholder="Movies"></td>
+                    <td>
+                      <select class="lib-type">
+                        <option value="movie" {{if eq .MediaType "movie"}}selected{{end}}>Movies</option>
+                        <option value="tv" {{if eq .MediaType "tv"}}selected{{end}}>TV</option>
+                      </select>
+                    </td>
+                    <td><input class="lib-path mono" value="{{.Path}}" placeholder="/mnt/movies"></td>
+                    <td><input type="checkbox" class="lib-default" {{if .Default}}checked{{end}}></td>
+                    <td><button type="button" class="btn btn-sm" onclick="testLibPath(this)">Check</button>
+                        <span class="path-result small"></span></td>
+                    <td><button type="button" class="btn btn-sm btn-danger" onclick="removeLibRow(this)">Remove</button></td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:12px">
+              <button type="button" class="btn btn-sm" onclick="addLibRow()">+ Add library</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7 · encoding -->
+      <section class="wizard-panel" data-panel="7" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Encoding profile</h2><span class="muted small">step 7 of 9</span></div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label>Video codec</label>
+                <select name="video_codec">
+                  <option value="h264" {{if eq .Config.VideoCodec "h264"}}selected{{end}}>H.264 (best compatibility)</option>
+                  <option value="h265" {{if eq .Config.VideoCodec "h265"}}selected{{end}}>H.265 / HEVC (smaller files)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Target height</label>
+                <select name="video_height" data-num="1">
+                  <option value="480" {{if eq .Config.VideoHeight 480}}selected{{end}}>480p</option>
+                  <option value="720" {{if eq .Config.VideoHeight 720}}selected{{end}}>720p (recommended)</option>
+                  <option value="1080" {{if eq .Config.VideoHeight 1080}}selected{{end}}>1080p</option>
+                  <option value="2160" {{if eq .Config.VideoHeight 2160}}selected{{end}}>2160p / 4K</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Quality (CRF <span id="crf-val">{{.Config.VideoCRF}}</span>)</label>
+                <input type="range" min="16" max="32" step="1" name="video_crf" value="{{.Config.VideoCRF}}"
+                       oninput="document.getElementById('crf-val').textContent=this.value">
+                <span class="hint">Lower = better quality &amp; bigger file. 20–24 is a good balance.</span>
+              </div>
+              <div class="field">
+                <label>Speed preset</label>
+                <select name="video_preset">
+                  {{range $p := (slice "ultrafast" "superfast" "veryfast" "faster" "fast" "medium" "slow")}}
+                  <option value="{{$p}}" {{if eq $.Config.VideoPreset $p}}selected{{end}}>{{$p}}</option>
+                  {{end}}
+                </select>
+              </div>
+              <div class="field">
+                <label>Audio bitrate</label>
+                <select name="audio_bitrate">
+                  {{range $b := (slice "128k" "160k" "192k" "256k" "320k")}}
+                  <option value="{{$b}}" {{if eq $.Config.AudioBitrate $b}}selected{{end}}>{{$b}}</option>
+                  {{end}}
+                </select>
+              </div>
+              <div class="field">
+                <label>Audio channels</label>
+                <select name="audio_channels" data-num="1">
+                  <option value="2" {{if eq .Config.AudioChannels 2}}selected{{end}}>Stereo (2.0)</option>
+                  <option value="1" {{if eq .Config.AudioChannels 1}}selected{{end}}>Mono (1.0)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Volume boost</label>
+                <input type="number" step="0.1" min="1" max="4" name="volume_boost" value="{{.Config.VolumeBoost}}">
+                <span class="hint">1.0 = untouched. A limiter prevents clipping.</span>
+              </div>
+              <div class="field">
+                <label>Concurrent local transcodes</label>
+                <input type="number" min="1" max="16" name="workers" value="{{.Config.Workers}}">
+              </div>
+              <div class="field">
+                <label>FFmpeg path</label>
+                <input name="ffmpeg_path" value="{{.Config.FFmpegPath}}" placeholder="./ffmpeg or /usr/bin/ffmpeg">
+              </div>
+              <div class="field">
+                <label>FFprobe path</label>
+                <input name="ffprobe_path" value="{{.Config.FFprobePath}}" placeholder="./ffprobe or /usr/bin/ffprobe">
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <label class="check-line"><input type="checkbox" name="prefer_english_audio" {{if .Config.PreferEnglishAudio}}checked{{end}}> Prefer English audio track</label>
+              </div>
+            </div>
+            <div class="section-title" style="margin-top:18px">Tool detection</div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm" onclick="detectFfmpeg(this)">Detect FFmpeg</button>
+              <span id="ffmpeg-info" class="muted small"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8 · naming -->
+      <section class="wizard-panel" data-panel="8" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Renaming &amp; folder structure</h2><span class="muted small">step 8 of 9</span></div>
+          <div class="panel-body">
+            <div class="token-chips">
+              <span class="token" data-token="{title}">{title}</span>
+              <span class="token" data-token="{year}">{year}</span>
+              <span class="token" data-token="{season}">{season}</span>
+              <span class="token" data-token="{season02}">{season02}</span>
+              <span class="token" data-token="{episode}">{episode}</span>
+              <span class="token" data-token="{episode02}">{episode02}</span>
+              <span class="token" data-token="{episode_title}">{episode_title}</span>
+            </div>
+            <div class="form-grid one">
+              <div class="field">
+                <label>Movie template</label>
+                <input id="movie-template" name="movie_path_template" value="{{.Config.MoviePathTemplate}}">
+                <span class="hint">Extension <code>.mp4</code> is appended automatically.</span>
+              </div>
+              <div class="field">
+                <label>TV template</label>
+                <input id="tv-template" name="tv_path_template" value="{{.Config.TVPathTemplate}}">
+              </div>
+            </div>
+
+            <div class="section-title" style="margin-top:18px">Live preview</div>
+            <div class="preview-grid">
+              <div class="preview-card">
+                <div class="preview-head">Movie</div>
+                <div class="preview-sample">
+                  <div class="form-grid">
+                    <div class="field"><label>Title</label><input id="pv-title" value="Dune"></div>
+                    <div class="field"><label>Year</label><input id="pv-year" type="number" value="2021"></div>
+                  </div>
+                </div>
+                <code class="preview-out" id="pv-movie">…</code>
+              </div>
+              <div class="preview-card">
+                <div class="preview-head">TV episode</div>
+                <div class="preview-sample">
+                  <div class="form-grid">
+                    <div class="field"><label>Series</label><input id="pv-series" value="The Expanse"></div>
+                    <div class="field"><label>Season</label><input id="pv-season" type="number" value="2"></div>
+                    <div class="field"><label>Episode</label><input id="pv-episode" type="number" value="5"></div>
+                    <div class="field"><label>Episode title</label><input id="pv-ep-title" value="Home"></div>
+                  </div>
+                </div>
+                <code class="preview-out" id="pv-tv">…</code>
+              </div>
+            </div>
+            <div id="naming-warnings" class="warnings"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9 · finish -->
+      <section class="wizard-panel" data-panel="9" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Finish</h2><span class="muted small">step 9 of 9</span></div>
+          <div class="panel-body">
+            <div id="setup-summary" class="checklist"></div>
+            <div class="notice">After finishing, open <b>Settings</b> any time to tweak connections, filters,
+              node topology and naming. The dashboard updates live over SSE.</div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="wizard-actions">
+        <button type="button" class="btn" id="wizard-back" onclick="wizardBack()">Back</button>
+        <span class="muted small" id="wizard-hint"></span>
+        <button type="button" class="btn btn-ghost" onclick="wizardSkip()">Skip for now</button>
+        <button type="button" class="btn btn-primary" id="wizard-next" onclick="wizardNext()">Save &amp; continue</button>
+        <button type="button" class="btn btn-primary" id="wizard-finish" onclick="wizardFinish()" hidden>Finish setup</button>
+      </footer>
+
+    </main>
+  </div>
+</div>
+<script>
+  window.__SETUP__ = { step: 1, complete: {{if .Config.SetupComplete}}true{{else}}false{{end}} };
+</script>
+</body>
+</html>
+{{end}}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"golift.io/starr"
 	"golift.io/starr/prowlarr"
 )
 
@@ -365,19 +366,58 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Errorf("bad path"))
 		return
 	}
+	// Optional unsaved values from the setup wizard's Test buttons.
+	var ov struct {
+		URL    string `json:"url"`
+		APIKey string `json:"api_key"`
+		Token  string `json:"token"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&ov)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	svc := parts[0]
 	var err error
 	switch svc {
 	case "seerr":
-		err = newSeerr().Status(ctx)
+		c := newSeerr()
+		if u := strings.TrimRight(ov.URL, "/"); u != "" {
+			c.base = u
+		}
+		if ov.APIKey != "" {
+			c.key = ov.APIKey
+		}
+		err = c.Status(ctx)
 	case "prowlarr":
-		err = prowlarrClient().PingContext(ctx)
+		url := cfg().ProwlarrURL
+		key := cfg().ProwlarrAPIKey
+		if u := strings.TrimRight(ov.URL, "/"); u != "" {
+			url = u
+		}
+		if ov.APIKey != "" {
+			key = ov.APIKey
+		}
+		err = prowlarr.New(starr.New(key, url, 20*time.Second)).PingContext(ctx)
 	case "sabnzbd":
-		err = newSab().Ping(ctx)
+		c := newSab()
+		if u := strings.TrimRight(ov.URL, "/"); u != "" {
+			c.base = u
+		}
+		if ov.APIKey != "" {
+			c.key = ov.APIKey
+		}
+		err = c.Ping(ctx)
 	case "jellyfin":
-		err = jellyfinPing(ctx)
+		url := cfg().JellyfinURL
+		token := cfg().JellyfinToken
+		if u := strings.TrimRight(ov.URL, "/"); u != "" {
+			url = u
+		}
+		if ov.Token != "" {
+			token = ov.Token
+		}
+		err = jellyfinPingURL(ctx, url, token)
 	default:
 		writeErr(w, 404, fmt.Errorf("unknown service %q", svc))
 		return
@@ -390,14 +430,18 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func jellyfinPing(ctx context.Context) error {
-	if cfg().JellyfinURL == "" {
+	return jellyfinPingURL(ctx, cfg().JellyfinURL, cfg().JellyfinToken)
+}
+
+func jellyfinPingURL(ctx context.Context, base, token string) error {
+	if base == "" {
 		return fmt.Errorf("jellyfin URL not configured")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg().JellyfinURL, "/")+"/System/Info", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/System/Info", nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Emby-Token", cfg().JellyfinToken)
+	req.Header.Set("X-Emby-Token", token)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return err

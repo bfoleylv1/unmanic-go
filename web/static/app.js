@@ -167,12 +167,12 @@
     if (input.dataset.list === "1") {
       return input.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
     }
-    if (input.type === "number") {
-      const v = parseFloat(input.value);
-      return isNaN(v) ? 0 : v;
-    }
     if (input.type === "checkbox") {
       return input.checked;
+    }
+    if (input.type === "number" || input.type === "range" || input.dataset.num === "1") {
+      const v = parseFloat(input.value);
+      return isNaN(v) ? 0 : v;
     }
     return input.value;
   }
@@ -185,6 +185,9 @@
     form.querySelectorAll("[name]").forEach(function (input) {
       payload[input.name] = coerce(input);
     });
+    if (document.getElementById("lib-rows")) {
+      payload.libraries = collectLibraries();
+    }
     try {
       await postJSON("/api/config", payload);
       window.toast("Configuration saved", "ok");
@@ -193,17 +196,82 @@
     }
   };
 
+  function settingsValue(name) {
+    const form = document.getElementById("settings-form");
+    if (!form) return "";
+    const el = form.querySelector('[name="' + name + '"]');
+    return el ? el.value : "";
+  }
+
   window.testService = async function (svc, btn) {
     const out = document.getElementById("test-" + svc);
     if (out) out.innerHTML = '<span class="spin"></span>';
+    let body = {};
+    if (svc === "seerr") body = { url: settingsValue("seerr_url"), api_key: settingsValue("seerr_api_key") };
+    else if (svc === "prowlarr") body = { url: settingsValue("prowlarr_url"), api_key: settingsValue("prowlarr_api_key") };
+    else if (svc === "sabnzbd") body = { url: settingsValue("sabnzbd_url"), api_key: settingsValue("sabnzbd_api_key") };
+    else if (svc === "jellyfin") body = { url: settingsValue("jellyfin_url"), token: settingsValue("jellyfin_token") };
     try {
-      const res = await postJSON("/api/test/" + svc);
+      const res = await postJSON("/api/test/" + svc, body);
       if (out) out.innerHTML = res.ok
         ? '<span class="pill green">OK</span>'
         : '<span class="pill red">' + (res.error || "failed") + '</span>';
       if (!res.ok && out) out.title = res.error || "";
     } catch (e) {
       if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
+    }
+  };
+
+  window.detectFfmpegSettings = async function (btn) {
+    const out = document.getElementById("ffmpeg-info-settings");
+    if (out) out.innerHTML = '<span class="spin"></span> probing…';
+    if (btn) btn.disabled = true;
+    try {
+      const res = await getJSON("/api/setup/ffmpeg?ffmpeg_path=" + encodeURIComponent(settingsValue("ffmpeg_path")) +
+        "&ffprobe_path=" + encodeURIComponent(settingsValue("ffprobe_path")));
+      if (out) {
+        out.innerHTML = (res.ffmpeg_ok ? '<span class="pill green">ffmpeg</span>' : '<span class="pill red">ffmpeg missing</span>') +
+          " " + (res.ffprobe_ok ? '<span class="pill green">ffprobe</span>' : '<span class="pill red">ffprobe missing</span>') +
+          "<br>" + (res.libx264 ? '<span class="pill green">libx264</span>' : '<span class="pill amber">no libx264</span>') +
+          " " + (res.libx265 ? '<span class="pill green">libx265</span>' : '<span class="pill amber">no libx265</span>') +
+          " " + (res.aac ? '<span class="pill green">aac</span>' : '<span class="pill amber">no aac</span>');
+      }
+    } catch (e) {
+      if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.previewSettingsNaming = async function (btn) {
+    const out = document.getElementById("settings-naming-preview");
+    const note = document.getElementById("settings-naming-note");
+    const movie = document.getElementById("settings-movie-template");
+    const tv = document.getElementById("settings-tv-template");
+    if (!out || !movie || !tv) return;
+    if (btn) btn.disabled = true;
+    try {
+      const qs = function (p) {
+        return Object.keys(p).map(function (k) {
+          return encodeURIComponent(k) + "=" + encodeURIComponent(p[k] == null ? "" : p[k]);
+        }).join("&");
+      };
+      const [m, t] = await Promise.all([
+        getJSON("/api/naming/preview?" + qs({ media: "movie", template: movie.value, title: "Dune", year: "2021" })),
+        getJSON("/api/naming/preview?" + qs({
+          media: "tv", template: tv.value, title: "The Expanse",
+          season: "2", episode: "5", episode_title: "Home",
+        })),
+      ]);
+      out.textContent = "MOVIE  " + m.full + "\nTV     " + t.full;
+      const warns = (m.warnings || []).concat(t.warnings || []);
+      if (note) {
+        note.innerHTML = warns.length ? warns.map(function (w) { return '<span class="warn">' + w + "</span>"; }).join(" ") : "";
+      }
+    } catch (e) {
+      out.textContent = e.message;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   };
 
@@ -217,6 +285,341 @@
     }
   };
 
+  /* =====================================================================
+     Setup wizard
+     ===================================================================== */
+  async function getJSON(url) {
+    const res = await fetch(url, { headers: { "Accept": "application/json" } });
+    if (!res.ok) throw new Error(res.statusText);
+    return res.json();
+  }
+
+  function webhookURL() {
+    let base = location.origin + "/webhook/seerr";
+    const tok = document.querySelector('[data-panel="2"] [name="webhook_token"]');
+    if (tok && tok.value.trim()) base += "?token=" + encodeURIComponent(tok.value.trim());
+    return base;
+  }
+
+  window.copyWebhook = function () {
+    const url = webhookURL();
+    if (navigator.clipboard) navigator.clipboard.writeText(url);
+    window.toast("Webhook URL copied", "ok");
+  };
+
+  window.wizardGo = function (n) {
+    n = parseInt(n, 10) || 1;
+    document.querySelectorAll(".wizard-panel").forEach(function (p) {
+      p.hidden = parseInt(p.dataset.panel, 10) !== n;
+    });
+    document.querySelectorAll("#setup-steps li").forEach(function (li) {
+      li.classList.toggle("active", parseInt(li.dataset.goto, 10) === n);
+    });
+    window.__SETUP__ = window.__SETUP__ || {};
+    window.__SETUP__.step = n;
+    const back = document.getElementById("wizard-back");
+    const next = document.getElementById("wizard-next");
+    const fin = document.getElementById("wizard-finish");
+    const hint = document.getElementById("wizard-hint");
+    if (back) back.disabled = n <= 1;
+    if (next) next.hidden = n >= 9;
+    if (fin) fin.hidden = n < 9;
+    if (hint) hint.textContent = n >= 9 ? "Review and finish" : "Step " + n + " of 9";
+    if (n === 8) updateNamingPreview();
+    if (n === 9) refreshSetupSummary();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  window.wizardBack = function () { window.wizardGo((window.__SETUP__.step || 1) - 1); };
+
+  function collectLibraries() {
+    return Array.from(document.querySelectorAll("#lib-rows .lib-row")).map(function (tr) {
+      return {
+        name: tr.querySelector(".lib-name").value.trim(),
+        media_type: tr.querySelector(".lib-type").value,
+        path: tr.querySelector(".lib-path").value.trim(),
+        default: tr.querySelector(".lib-default").checked,
+      };
+    }).filter(function (l) { return l.path; });
+  }
+
+  async function saveWizardStep(n) {
+    const panel = document.querySelector('[data-panel="' + n + '"]');
+    if (!panel) return;
+    const payload = {};
+    panel.querySelectorAll("[name]").forEach(function (input) {
+      payload[input.name] = coerce(input);
+    });
+    if (n === 6) payload.libraries = collectLibraries();
+    await postJSON("/api/config", payload);
+  }
+
+  window.wizardNext = async function () {
+    const n = window.__SETUP__.step || 1;
+    const btn = document.getElementById("wizard-next");
+    if (btn) btn.disabled = true;
+    try {
+      if (n >= 2 && n <= 8) await saveWizardStep(n);
+      window.wizardGo(n + 1);
+    } catch (e) {
+      window.toast(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.wizardSkip = async function () {
+    try {
+      await postJSON("/api/setup/finish", {});
+      location.href = "/";
+    } catch (e) { window.toast(e.message, "err"); }
+  };
+
+  window.wizardFinish = async function () {
+    const btn = document.getElementById("wizard-finish");
+    if (btn) btn.disabled = true;
+    try {
+      await postJSON("/api/setup/finish", {});
+      window.toast("Setup complete", "ok");
+      location.href = "/";
+    } catch (e) {
+      window.toast(e.message, "err");
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.addLibRow = function () {
+    const tbody = document.getElementById("lib-rows");
+    if (!tbody) return;
+    const tr = document.createElement("tr");
+    tr.className = "lib-row";
+    tr.innerHTML =
+      '<td><input class="lib-name" placeholder="Movies"></td>' +
+      '<td><select class="lib-type"><option value="movie">Movies</option><option value="tv">TV</option></select></td>' +
+      '<td><input class="lib-path mono" placeholder="/mnt/movies"></td>' +
+      '<td><input type="checkbox" class="lib-default"></td>' +
+      '<td><button type="button" class="btn btn-sm" onclick="testLibPath(this)">Check</button>' +
+      ' <span class="path-result small"></span></td>' +
+      '<td><button type="button" class="btn btn-sm btn-danger" onclick="removeLibRow(this)">Remove</button></td>';
+    tbody.appendChild(tr);
+  };
+
+  window.removeLibRow = function (btn) {
+    const tr = btn.closest("tr");
+    if (tr) tr.remove();
+  };
+
+  window.testLibPath = async function (btn) {
+    const row = btn.closest("tr");
+    const out = row.querySelector(".path-result");
+    const path = row.querySelector(".lib-path").value.trim();
+    if (out) out.innerHTML = '<span class="spin"></span>';
+    try {
+      const res = await postJSON("/api/setup/path-test", { path: path });
+      if (!out) return;
+      if (res.writable) {
+        out.innerHTML = '<span class="pill green">writable</span>';
+      } else {
+        out.innerHTML = '<span class="pill red">' + (res.message || "not writable") + '</span>';
+      }
+    } catch (e) {
+      if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
+    }
+  };
+
+  window.detectFfmpeg = async function (btn) {
+    const panel = document.querySelector('[data-panel="7"]');
+    const ff = panel.querySelector('[name="ffmpeg_path"]').value;
+    const fp = panel.querySelector('[name="ffprobe_path"]').value;
+    const out = document.getElementById("ffmpeg-info");
+    if (out) out.innerHTML = '<span class="spin"></span> probing…';
+    if (btn) btn.disabled = true;
+    try {
+      const res = await getJSON("/api/setup/ffmpeg?ffmpeg_path=" + encodeURIComponent(ff) +
+        "&ffprobe_path=" + encodeURIComponent(fp));
+      if (!out) return;
+      let html = "";
+      html += res.ffmpeg_ok ? '<span class="pill green">ffmpeg</span>' : '<span class="pill red">ffmpeg missing</span>';
+      html += " " + (res.ffmpeg_version ? '<span class="muted small">' + res.ffmpeg_version + '</span>' : '');
+      html += "<br>";
+      html += res.ffprobe_ok ? '<span class="pill green">ffprobe</span>' : '<span class="pill red">ffprobe missing</span>';
+      html += "<br>";
+      if (res.ffmpeg_ok) {
+        html += res.libx264 ? '<span class="pill green">libx264</span>' : '<span class="pill amber">no libx264</span>';
+        html += " " + (res.libx265 ? '<span class="pill green">libx265</span>' : '<span class="pill amber">no libx265</span>');
+        html += " " + (res.aac ? '<span class="pill green">aac</span>' : '<span class="pill amber">no aac</span>');
+      }
+      out.innerHTML = html;
+    } catch (e) {
+      if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  let namingTimer = null;
+  window.updateNamingPreview = function () {
+    clearTimeout(namingTimer);
+    namingTimer = setTimeout(doNamingPreview, 250);
+  };
+
+  async function doNamingPreview() {
+    const movieT = document.getElementById("movie-template");
+    const tvT = document.getElementById("tv-template");
+    if (!movieT || !tvT) return;
+    const qs = function (params) {
+      return Object.keys(params).map(function (k) {
+        return encodeURIComponent(k) + "=" + encodeURIComponent(params[k] == null ? "" : params[k]);
+      }).join("&");
+    };
+    const movie = {
+      media: "movie", template: movieT.value,
+      title: (document.getElementById("pv-title") || {}).value || "",
+      year: (document.getElementById("pv-year") || {}).value || "",
+    };
+    const tv = {
+      media: "tv", template: tvT.value,
+      title: (document.getElementById("pv-series") || {}).value || "",
+      season: (document.getElementById("pv-season") || {}).value || "1",
+      episode: (document.getElementById("pv-episode") || {}).value || "1",
+      episode_title: (document.getElementById("pv-ep-title") || {}).value || "",
+    };
+    try {
+      const [m, t] = await Promise.all([
+        getJSON("/api/naming/preview?" + qs(movie)),
+        getJSON("/api/naming/preview?" + qs(tv)),
+      ]);
+      const mo = document.getElementById("pv-movie");
+      const to = document.getElementById("pv-tv");
+      if (mo) mo.textContent = m.full;
+      if (to) to.textContent = t.full;
+      const warns = [];
+      (m.warnings || []).concat(t.warnings || []).forEach(function (w) {
+        if (warns.indexOf(w) === -1) warns.push(w);
+      });
+      const box = document.getElementById("naming-warnings");
+      if (box) {
+        box.innerHTML = warns.map(function (w) {
+          return '<div class="warn">' + w + '</div>';
+        }).join("");
+      }
+    } catch (e) { /* keep last preview */ }
+  }
+
+  function bindNamingInputs() {
+    ["movie-template", "tv-template", "pv-title", "pv-year", "pv-series",
+      "pv-season", "pv-episode", "pv-ep-title"].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", window.updateNamingPreview);
+    });
+    let lastFocused = null;
+    document.querySelectorAll("#movie-template, #tv-template").forEach(function (el) {
+      el.addEventListener("focus", function () { lastFocused = el; });
+    });
+    document.querySelectorAll(".token[data-token]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        const target = lastFocused || document.getElementById("movie-template");
+        if (!target) return;
+        const tok = chip.dataset.token;
+        const start = target.selectionStart == null ? target.value.length : target.selectionStart;
+        const end = target.selectionEnd == null ? target.value.length : target.selectionEnd;
+        target.value = target.value.slice(0, start) + tok + target.value.slice(end);
+        target.focus();
+        target.selectionStart = target.selectionEnd = start + tok.length;
+        window.updateNamingPreview();
+      });
+    });
+  }
+
+  async function wizardTest(svc, btn) {
+    const panel = document.querySelector('[data-panel="' + btn.dataset.panel + '"]');
+    const val = function (name) {
+      const el = panel.querySelector('[name="' + name + '"]');
+      return el ? el.value : "";
+    };
+    let body = {};
+    if (svc === "seerr") body = { url: val("seerr_url"), api_key: val("seerr_api_key") };
+    else if (svc === "prowlarr") body = { url: val("prowlarr_url"), api_key: val("prowlarr_api_key") };
+    else if (svc === "sabnzbd") body = { url: val("sabnzbd_url"), api_key: val("sabnzbd_api_key") };
+    else if (svc === "jellyfin") body = { url: val("jellyfin_url"), token: val("jellyfin_token") };
+    const out = document.getElementById("test-" + svc + "-w");
+    if (out) out.innerHTML = '<span class="spin"></span>';
+    if (btn) btn.disabled = true;
+    try {
+      const res = await postJSON("/api/test/" + svc, body);
+      if (out) out.innerHTML = res.ok
+        ? '<span class="pill green">OK</span>'
+        : '<span class="pill red">' + (res.error || "failed") + '</span>';
+    } catch (e) {
+      if (out) out.innerHTML = '<span class="pill red">' + e.message + '</span>';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function refreshSetupSummary() {
+    const box = document.getElementById("setup-summary");
+    if (!box) return;
+    box.innerHTML = '<div class="check-item"><span class="spin"></span> Checking configuration…</div>';
+    try {
+      const s = await getJSON("/api/setup/status");
+      const names = { seerr: "Seerr", prowlarr: "Prowlarr", sabnzbd: "SABnzbd", libraries: "Libraries" };
+      let html = "";
+      const required = ["seerr", "prowlarr", "sabnzbd", "libraries"];
+      required.forEach(function (k) {
+        const ok = (s.missing || []).indexOf(k) === -1;
+        html += '<div class="check-item">' + (ok ? '<span class="pill green">ready</span>' : '<span class="pill amber">missing</span>') + " " + names[k] + "</div>";
+      });
+      html += '<div class="check-item">' + (s.system && s.system.ffmpeg_ok ? '<span class="pill green">ready</span>' : '<span class="pill red">missing</span>') + " FFmpeg</div>";
+      html += '<div class="check-item">' + (s.libraries && s.libraries.length ? '<span class="pill green">' + s.libraries.length + ' root folder(s)</span>' : '<span class="pill amber">no libraries</span>') + "</div>";
+      box.innerHTML = html;
+    } catch (e) {
+      box.innerHTML = '<div class="check-item"><span class="pill red">' + e.message + '</span></div>';
+    }
+  }
+
+  function updateWebhookBoxes() {
+    const u = webhookURL();
+    ["webhook-url", "webhook-url-2"].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = u;
+    });
+  }
+
+  async function initSetup() {
+    if (!document.querySelector(".setup-shell")) return;
+    updateWebhookBoxes();
+    const tok = document.querySelector('[data-panel="2"] [name="webhook_token"]');
+    if (tok) tok.addEventListener("input", updateWebhookBoxes);
+
+    document.querySelectorAll("#setup-steps li").forEach(function (li) {
+      li.addEventListener("click", function () { window.wizardGo(li.dataset.goto); });
+    });
+    document.querySelectorAll("[data-test]").forEach(function (btn) {
+      btn.addEventListener("click", function () { wizardTest(btn.dataset.test, btn); });
+    });
+    bindNamingInputs();
+    window.wizardGo((window.__SETUP__ && window.__SETUP__.step) || 1);
+
+    try {
+      const s = await getJSON("/api/setup/status");
+      const ff = document.getElementById("chk-ffmpeg");
+      if (ff) {
+        ff.innerHTML = s.system && s.system.ffmpeg_ok
+          ? '<span class="pill green">FFmpeg ready</span> ' + (s.system.ffmpeg_version || "")
+          : '<span class="pill red">FFmpeg not found</span> ' + ((s.system && s.system.ffmpeg_error) || "");
+      }
+      const libs = document.getElementById("chk-libs");
+      if (libs) {
+        libs.innerHTML = s.libraries && s.libraries.length
+          ? '<span class="pill green">' + s.libraries.length + ' library root(s)</span> ' +
+            s.libraries.map(function (l) { return l.path; }).join(", ")
+          : '<span class="pill amber">No libraries yet</span>';
+      }
+    } catch (e) { /* wizard still usable */ }
+  }
+
+
   /* keep sidebar highlighting in sync with htmx navigation */
   function syncNav() {
     const path = location.pathname;
@@ -226,4 +629,6 @@
   }
   document.addEventListener("htmx:afterSettle", syncNav);
   document.addEventListener("htmx:afterOnLoad", syncNav);
+
+  initSetup().catch(function (e) { console.warn("setup init:", e); });
 })();

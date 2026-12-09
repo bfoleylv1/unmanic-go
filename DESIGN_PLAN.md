@@ -123,3 +123,27 @@ CREATE TABLE IF NOT EXISTS transcode_jobs (
 - SSE hub in `internal/web/sse.go` (per-client channels, 15s heartbeat, fragment renderer).
 - FFmpeg progress via `-progress pipe:1 -nostats`, cancellation through `exec.CommandContext`.
 - Remote workers stream progress heartbeats to `/api/internal/jobs/{id}/progress`; cancellation fans out to `/api/worker/jobs/{id}/cancel`.
+
+---
+
+## 6. First-Run Setup Wizard (`/setup`)
+
+A guided, 9-step onboarding flow gates the dashboard until `setup_complete` is
+set (existing installs with all three integration keys are auto-detected and
+skipped). Each step persists immediately through `POST /api/config`, so a
+refresh never loses progress.
+
+1. **Welcome** — FFmpeg/FFprobe detection, library summary, copyable Seerr webhook URL (`/webhook/seerr`, optional `?token=`).
+2. **Seerr** — URL, API key, poll interval, webhook token, unsaved-value Test button.
+3. **Prowlarr** — URL, API key, Test.
+4. **SABnzbd** — URL, API key, movie/TV categories, completed-download staging folder, Test.
+5. **Jellyfin** — URL, token, Seerr scan job, Test.
+6. **Libraries** — add/remove root folders (`name`, `media_type`, `path`, `default`), per-path write check (`/api/setup/path-test`). The default root of each media type is used by `computeDest`.
+7. **Encoding profile** — codec (H.264/H.265), target height, CRF, preset, audio bitrate/channels, volume boost (+ limiter), workers, FFmpeg paths, `/api/setup/ffmpeg` encoder detection (libx264/libx265/aac).
+8. **Renaming & structure** — movie/TV templates with clickable token chips and a live preview (`/api/naming/preview`) that renders the full library path and warns about missing/colliding tokens.
+9. **Finish** — required-component checklist and `POST /api/setup/finish`.
+
+Config additions: `libraries []Library`, `setup_complete`, `video_codec`,
+`audio_channels`. `validateConfig` clamps numeric ranges, normalises URLs,
+guarantees one default library per media type and keeps legacy
+`movies_dir`/`tv_dir` in sync for older configs.

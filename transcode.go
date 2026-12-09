@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,17 @@ func ffprobeBin() string {
 	return resolveBin(cfg().FFprobePath, "ffprobe")
 }
 
+// videoEncoder maps the friendly codec name stored in config to the ffmpeg
+// encoder. Defaults to H.264, which is the library-friendly format.
+func videoEncoder() string {
+	switch strings.ToLower(cfg().VideoCodec) {
+	case "h265", "hevc", "x265":
+		return "libx265"
+	default:
+		return "libx264"
+	}
+}
+
 // resolveBin honours a configured binary path but falls back to PATH when it
 // is missing, so moving the service or installing ffmpeg system-wide does not
 // break every transcode with "no such file or directory".
@@ -49,6 +61,89 @@ func resolveBin(configured, fallback string) string {
 		return p
 	}
 	return configured
+}
+
+// transcodeTempDir picks the scratch directory for encodes. The configured
+// path wins, then /dev/shm (tmpfs / RAM disk), then the system temp dir. It
+// returns "" when none is usable, in which case the caller writes beside the
+// destination file.
+func transcodeTempDir() string {
+	var candidates []string
+	if p := strings.TrimSpace(cfg().TranscodeTempDir); p != "" {
+		candidates = append(candidates, p)
+	}
+	candidates = append(candidates,
+		filepath.Join("/dev/shm", "unmanic"),
+		filepath.Join(os.TempDir(), "unmanic"),
+	)
+	for _, p := range candidates {
+		if err := os.MkdirAll(p, 0755); err != nil {
+			continue
+		}
+		f, err := os.CreateTemp(p, ".write-test-*")
+		if err != nil {
+			continue
+		}
+		name := f.Name()
+		f.Close()
+		os.Remove(name)
+		// Leave at least 1 GiB for the encode; otherwise fall through to disk.
+		if free := freeBytes(p); free > 0 && free < 1<<30 {
+			continue
+		}
+		return p
+	}
+	return ""
+}
+
+func freeBytes(path string) uint64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize)
+}
+
+// moveIntoPlace puts a finished encode into the library. Rename is used when
+// both paths are on the same filesystem; across filesystems (tmpfs -> disk) it
+// streams to a hidden .part beside the destination and renames that atomically.
+func moveIntoPlace(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	part := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".unmanic.part")
+	_ = os.Remove(part)
+	if err := copyFile(src, part); err != nil {
+		_ = os.Remove(part)
+		return err
+	}
+	if err := os.Rename(part, dst); err != nil {
+		_ = os.Remove(part)
+		return err
+	}
+	_ = os.Remove(src)
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func probeDuration(path string) (float64, error) {
@@ -88,13 +183,41 @@ func probeAudioCodec(path string) (string, error) {
 }
 
 func hasEnglishAudio(path string) bool {
-	cmd := exec.Command(ffprobeBin(), "-v", "error", "-select_streams", "a:m:language:eng",
-		"-show_entries", "stream=index", "-of", "csv=p=0", path)
+	_, ok := englishAudioIndex(path)
+	return ok
+}
+
+// englishAudioIndex returns the absolute ffprobe stream index of the best
+// English audio track. It accepts the common language codes and English-titled
+// tracks so it is not fooled by `en` vs `eng` tagging differences.
+func englishAudioIndex(path string) (int, bool) {
+	cmd := exec.Command(ffprobeBin(), "-v", "error", "-select_streams", "a",
+		"-show_entries", "stream=index:stream_tags=language,title", "-of", "json", path)
 	out, err := cmd.Output()
 	if err != nil {
-		return false
+		return 0, false
 	}
-	return strings.TrimSpace(string(out)) != ""
+	var probe struct {
+		Streams []struct {
+			Index int `json:"index"`
+			Tags  struct {
+				Language string `json:"language"`
+				Title    string `json:"title"`
+			} `json:"tags"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &probe); err != nil {
+		return 0, false
+	}
+	for _, s := range probe.Streams {
+		lang := strings.ToLower(strings.TrimSpace(s.Tags.Language))
+		title := strings.ToLower(s.Tags.Title)
+		if lang == "eng" || lang == "en" || lang == "english" ||
+			strings.Contains(title, "english") || strings.Contains(title, " eng ") {
+			return s.Index, true
+		}
+	}
+	return 0, false
 }
 
 // executeTranscode runs the full encode -> repair -> h265 -> copy fallback
@@ -121,23 +244,34 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 	}
 	report(TranscodeProgress{Stage: "probing"})
 
-	if cfg().PreferEnglishAudio && !hasEnglishAudio(src) {
+	_, hasEng := englishAudioIndex(src)
+	if cfg().PreferEnglishAudio && !hasEng {
 		return errors.New("no English audio track")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(p.DestPath), 0755); err != nil {
 		return err
 	}
-	tmp := p.DestPath + ".tmp.mp4"
+	// Encode on a RAM disk (tmpfs) when available, then move the finished file
+	// into the library. Keeping the encode off the media disks avoids heavy
+	// write churn and keeps half-written files out of Jellyfin's view.
+	tmpDir := transcodeTempDir()
+	if tmpDir == "" {
+		tmpDir = filepath.Dir(p.DestPath)
+	}
+	tmp := filepath.Join(tmpDir, fmt.Sprintf("unmanic-%d-%d.part", os.Getpid(), time.Now().UnixNano()))
 	os.Remove(tmp)
 	defer os.Remove(tmp)
 
-	// Prefer the English audio track when the config asks for it and one
-	// exists; otherwise take the first track. Using a language selector with
-	// no matching stream would silently produce an audio-less file.
-	audioMap := "0:a:0?"
-	if cfg().PreferEnglishAudio && hasEnglishAudio(src) {
-		audioMap = "0:a:m:language:eng?"
+	// Map exactly one audio track: the detected English stream when available,
+	// otherwise the first track. Other languages are dropped from the output.
+	englishMap := func(in string) string {
+		if cfg().PreferEnglishAudio {
+			if idx, ok := englishAudioIndex(in); ok {
+				return fmt.Sprintf("0:%d", idx)
+			}
+		}
+		return "0:a:0?"
 	}
 	height := cfg().VideoHeight
 	if height <= 0 {
@@ -159,6 +293,11 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 	if boost <= 0 {
 		boost = 1.0
 	}
+	channels := cfg().AudioChannels
+	if channels != 1 {
+		channels = 2
+	}
+	encoder := videoEncoder()
 	audioFilter := fmt.Sprintf("volume=%.2f,alimiter=limit=0.95", boost)
 
 	run := func(in, out, codec, encPreset string, encCRF int, extra ...string) error {
@@ -171,10 +310,10 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 			"-crf", strconv.Itoa(encCRF),
 			"-vf", fmt.Sprintf("scale=-2:%d:flags=lanczos", height),
 			"-pix_fmt", "yuv420p",
-			"-map", audioMap,
+			"-map", englishMap(in),
 			"-c:a", "aac", "-b:a", bitrate,
 			"-af", audioFilter,
-			"-ac", "2", "-sn", "-dn",
+			"-ac", strconv.Itoa(channels), "-sn", "-dn",
 			"-movflags", "+faststart",
 			"-progress", "pipe:1", "-nostats",
 			"-f", "mp4", out,
@@ -183,31 +322,31 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 		return runFFmpegProgress(ctx, report, duration, args...)
 	}
 
-	err = run(src, tmp, "libx264", preset, crf)
+	err = run(src, tmp, encoder, preset, crf)
 	if err != nil {
 		report(TranscodeProgress{Stage: "repairing"})
 		repaired := src + ".unmanic.repair.mkv"
 		defer os.Remove(repaired)
 		if rerr := runRemux(ctx, src, repaired); rerr == nil {
-			err = run(repaired, tmp, "libx264", preset, crf)
+			err = run(repaired, tmp, encoder, preset, crf)
 		}
 	}
 	if err != nil {
-		// Retry H.264 with the fastest preset and a higher CRF instead of
-		// switching codecs: the library contract is H.264/AAC MP4.
+		// Retry with the fastest preset and a higher CRF instead of blindly
+		// switching codecs: the configured output format is the contract.
 		report(TranscodeProgress{Stage: "encoding (retry)"})
 		os.Remove(tmp)
 		retryCRF := crf + 6
 		if retryCRF > 51 {
 			retryCRF = 51
 		}
-		err = run(src, tmp, "libx264", "ultrafast", retryCRF)
+		err = run(src, tmp, encoder, "ultrafast", retryCRF)
 	}
 	if err != nil {
 		report(TranscodeProgress{Stage: "copy fallback"})
 		os.Remove(tmp)
 		err = runFFmpegProgress(ctx, report, duration, "-hide_banner", "-y", "-err_detect", "ignore_err",
-			"-i", src, "-map", "0:v:0", "-map", audioMap,
+			"-i", src, "-map", "0:v:0", "-map", englishMap(src),
 			"-c", "copy", "-movflags", "+faststart", "-f", "mp4", tmp)
 	}
 	if err != nil {
@@ -224,8 +363,8 @@ func executeTranscode(ctx context.Context, p *JobPayload, onProgress func(Transc
 		return errors.New("empty transcode output")
 	}
 
-	if err := os.Rename(tmp, p.DestPath); err != nil {
-		return fmt.Errorf("atomic move: %w", err)
+	if err := moveIntoPlace(tmp, p.DestPath); err != nil {
+		return fmt.Errorf("move into library: %w", err)
 	}
 	if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
 		log.Printf("transcode: could not remove source %s: %v", src, err)

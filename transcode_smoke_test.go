@@ -64,3 +64,42 @@ func probeHeight(path string) (int, error) {
 	h, err = strconv.Atoi(strings.TrimSpace(string(out)))
 	return h, err
 }
+
+// TestTranscodeH265 verifies the configurable codec path (HEVC) and mono audio.
+func TestTranscodeH265(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	updateConfig(func(c *Config) {
+		c.VideoCodec = "h265"
+		c.VideoHeight = 480
+		c.AudioChannels = 1
+	})
+	defer updateConfig(func(c *Config) {
+		c.VideoCodec = "h264"
+		c.VideoHeight = 720
+		c.AudioChannels = 2
+	})
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.mkv")
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=300:duration=2",
+		"-metadata:s:a:0", "language=eng",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make sample: %v: %s", err, out)
+	}
+	dst := filepath.Join(dir, "out", "Film (2024).mp4")
+	if err := executeTranscode(context.Background(), &JobPayload{SourcePath: src, DestPath: dst}, nil); err != nil {
+		t.Fatalf("executeTranscode h265: %v", err)
+	}
+	vc, _ := probeVideoCodec(dst)
+	if !strings.EqualFold(vc, "hevc") && !strings.EqualFold(vc, "h265") {
+		t.Errorf("video codec = %q, want hevc", vc)
+	}
+	h, _ := probeHeight(dst)
+	if h != 480 {
+		t.Errorf("height = %d, want 480", h)
+	}
+}

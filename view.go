@@ -27,10 +27,11 @@ func templateFuncs() template.FuncMap {
 			}
 			return t.Local().Format("Jan 2 15:04")
 		},
-		"ago":  fmtAgo,
-		"dur":  fmtDuration,
-		"pct":  func(f float64) string { return strconv.FormatFloat(f, 'f', 1, 64) },
-		"join": strings.Join,
+		"ago":   fmtAgo,
+		"dur":   fmtDuration,
+		"pct":   func(f float64) string { return strconv.FormatFloat(f, 'f', 1, 64) },
+		"join":  strings.Join,
+		"slice": func(vals ...string) []string { return vals },
 		"typelabel": func(m string) string {
 			if isTV(m) {
 				return "TV"
@@ -397,10 +398,23 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		serveStaticOr404(w, r)
 		return
 	}
+	if !cfg().SetupComplete {
+		http.Redirect(w, r, "/setup", http.StatusFound)
+		return
+	}
 	render(w, "layout", buildPageData("dashboard", ""))
 }
 
 func handleTab(w http.ResponseWriter, r *http.Request) {
+	if !cfg().SetupComplete {
+		if r.Header.Get("HX-Request") != "" {
+			w.Header().Set("HX-Redirect", "/setup")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Redirect(w, r, "/setup", http.StatusFound)
+		return
+	}
 	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/ui/tab/"), "/")
 	switch name {
 	case "dashboard", "wanted", "queue", "history", "settings":

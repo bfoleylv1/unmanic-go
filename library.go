@@ -31,13 +31,23 @@ func sanitizeName(s string) string {
 	return out
 }
 
+// libraryRoot returns the active destination root for a media type.
+func libraryRoot(mediaType string) string {
+	if p := defaultLibraryPath(cfg().Libraries, normalizeMediaType(mediaType)); p != "" {
+		return p
+	}
+	if isTV(mediaType) {
+		return cfg().TVDir
+	}
+	return cfg().MoviesDir
+}
+
 // computeDest renders the canonical library path for a wanted item.
 func computeDest(w *WantedItem) string {
 	tmpl := cfg().MoviePathTemplate
-	root := cfg().MoviesDir
+	root := libraryRoot(w.MediaType)
 	if isTV(w.MediaType) {
 		tmpl = cfg().TVPathTemplate
-		root = cfg().TVDir
 	}
 	rel := renderPathTemplate(tmpl, w)
 	rel = strings.TrimSuffix(rel, ".mp4")
